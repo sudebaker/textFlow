@@ -688,6 +688,46 @@ services:
       retries: 3
       start_period: 60s
     restart: unless-stopped
+  nemotron:
+    build:
+      context: ./nemotron
+      dockerfile: Dockerfile
+    container_name: textflow-nemotron
+    networks:
+    - backend
+    volumes:
+    - models-data:/models:ro
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - -f
+      - http://localhost:8080/health
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+  pyannote:
+    build:
+      context: ./pyannote
+      dockerfile: Dockerfile
+    container_name: textflow-pyannote
+    networks:
+    - backend
+    volumes:
+    - models-data:/models:ro
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - -f
+      - http://localhost:8080/health
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
   audio-worker:
     build:
       context: ../..
@@ -704,6 +744,12 @@ services:
     - WHISPER_URLS=${WHISPER_URLS:-http://whisper:8080}
     - WHISPER_TIMEOUT=${WHISPER_TIMEOUT:-300}
     - WHISPER_MAX_RETRIES=${WHISPER_MAX_RETRIES:-3}
+    - NEMOTRON_URLS=${NEMOTRON_URLS:-http://nemotron:8080}
+    - NEMOTRON_TIMEOUT=${NEMOTRON_TIMEOUT:-300}
+    - NEMOTRON_MAX_RETRIES=${NEMOTRON_MAX_RETRIES:-3}
+    - PYANNOTE_URLS=${PYANNOTE_URLS:-http://pyannote:8080}
+    - PYANNOTE_TIMEOUT=${PYANNOTE_TIMEOUT:-300}
+    - PYANNOTE_MAX_RETRIES=${PYANNOTE_MAX_RETRIES:-3}
     - AUDIO_QUEUE=audio
     - AUDIO_CHUNK_MAX_CHARS=${AUDIO_CHUNK_MAX_CHARS:-1500}
     - MAX_AUDIO_SIZE_MB=${MAX_AUDIO_SIZE_MB:-500}
@@ -724,6 +770,8 @@ services:
     - rabbitmq
     - redis
     - whisper
+    - nemotron
+    - pyannote
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: textflow-prometheus

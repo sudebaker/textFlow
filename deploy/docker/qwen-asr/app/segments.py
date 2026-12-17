@@ -1,18 +1,10 @@
 import re
 import unicodedata
-from dataclasses import dataclass
 from typing import Iterable, List
 
-from app.models import Segment
+from app.models import Segment, Word
 
 SENTENCE_END = re.compile(r"[.?!。？！][^\w\s]*$")
-
-
-@dataclass
-class Word:
-    start: float
-    end: float
-    text: str
 
 
 def _is_aligned(char: str) -> bool:
@@ -40,20 +32,20 @@ def attach_text(text: str, items: Iterable) -> List[Word]:
     return words
 
 
-def split_sentences(words: List[Word]) -> List[Segment]:
-    """Group words into segments, closing one at every word that ends a sentence."""
+def split_sentences(words: List[Word], with_words: bool = False) -> List[Segment]:
+    """Group words into segments, closing one at every word that ends a sentence; keep the words if asked."""
     segments = []
     current: List[Word] = []
     for word in words:
         current.append(word)
         if SENTENCE_END.search(word.text):
-            segments.append(_segment(len(segments), current))
+            segments.append(_segment(len(segments), current, with_words))
             current = []
     if current:
-        segments.append(_segment(len(segments), current))
+        segments.append(_segment(len(segments), current, with_words))
     return segments
 
 
-def _segment(index: int, words: List[Word]) -> Segment:
+def _segment(index: int, words: List[Word], with_words: bool) -> Segment:
     text = "".join(word.text for word in words).strip()
-    return Segment(id=index, start=words[0].start, end=words[-1].end, text=text)
+    return Segment(id=index, start=words[0].start, end=words[-1].end, text=text, words=words if with_words else None)

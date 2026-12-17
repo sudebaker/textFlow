@@ -1,0 +1,7 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+pydantic==2.14.4
+numpy==2.3.5
+librosa==1.0.1
+transformers==5.22.2

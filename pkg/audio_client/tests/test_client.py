@@ -7,7 +7,7 @@ import requests
 
 from pkg.audio_client.client import TranscriptionClientPool
 from pkg.audio_client.exceptions import TranscriptionServiceError
-from pkg.audio_client.models import AudioSegment, LanguageDetection, TranscriptionResult
+from pkg.audio_client.models import AudioSegment, LanguageDetection, TranscriptionResult, Word
 
 
 class TestTranscriptionClientPool:
@@ -80,27 +80,55 @@ class TestTranscriptionClientPool:
             "text": "Hola mundo",
             "language": "es",
             "duration": 5.5,
+            "model": "faster-whisper-large-v3-turbo",
             "segments": [
                 {"start": 0.0, "end": 2.0, "text": "Hola"},
                 {"start": 2.1, "end": 5.5, "text": "mundo"},
             ],
         }
 
-        mocker.patch("requests.post", return_value=mock_response)
+        mock_post = mocker.patch("requests.post", return_value=mock_response)
 
         client = TranscriptionClientPool("whisper", "http://whisper:9666")
         result = client.transcribe(
             audio_bytes=b"fake audio",
             filename="test.mp3",
             language="es",
-            diarize=True,
         )
 
         assert isinstance(result, TranscriptionResult)
         assert result.text == "Hola mundo"
         assert result.language == "es"
         assert result.duration_seconds == 5.5
+        assert result.model == "faster-whisper-large-v3-turbo"
         assert len(result.segments) == 2
+        assert result.segments[0].words is None
+        assert mock_post.call_args.kwargs["data"] == {"language": "es"}
+
+    def test_transcribe_with_word_timestamps(self, mocker):
+        """Test the words of each segment are requested and parsed."""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "text": "Hola mundo.",
+            "language": "es",
+            "duration": 2.0,
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 1.2,
+                    "text": "Hola mundo.",
+                    "words": [{"start": 0.0, "end": 0.5, "text": " Hola"}, {"start": 0.6, "end": 1.2, "text": " mundo."}],
+                },
+            ],
+        }
+        mock_post = mocker.patch("requests.post", return_value=mock_response)
+
+        client = TranscriptionClientPool("whisper", "http://whisper:9666")
+        result = client.transcribe(audio_bytes=b"audio", filename="test.mp3", language="es", word_timestamps=True)
+
+        assert mock_post.call_args.kwargs["data"] == {"language": "es", "word_timestamps": "true"}
+        assert result.segments[0].words == [Word(0.0, 0.5, " Hola"), Word(0.6, 1.2, " mundo.")]
 
     def test_transcribe_failover(self, mocker):
         """Test failover: first URL returns 500, second URL succeeds."""
@@ -198,11 +226,11 @@ class TestTranscriptionClientPool:
         result = client.transcribe(
             audio_bytes=b"audio",
             filename="test.mp3",
-            diarize=False,
         )
 
         assert result.text == "Simple transcription"
         assert result.segments is None
+        assert result.model is None
 
     def test_timeout_config(self):
         """Test timeout is read from env."""

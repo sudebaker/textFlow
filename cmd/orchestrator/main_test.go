@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"textflow/internal/models"
@@ -154,5 +155,45 @@ func TestBuildCompressedResultsKeepsNullDescriptionForImageRag(t *testing.T) {
 	}
 	if description != nil {
 		t.Fatalf("image_description = %v, want null", *description)
+	}
+}
+
+func TestChunkFieldsKeepsAudioFields(t *testing.T) {
+	start, end := 0.0, 2.8
+	chunk := models.Chunk{
+		ChunkID:    "chunk_000",
+		Text:       "Muy bien. Buenas tardes",
+		EndOffset:  23,
+		TokenCount: 5,
+		Start:      &start,
+		End:        &end,
+		Speakers:   []string{"int1", "int2"},
+		Embeddings: []float32{0.1},
+		EntityIDs:  []string{"e1"},
+	}
+
+	want := map[string]interface{}{
+		"chunk_id":     "chunk_000",
+		"text":         "Muy bien. Buenas tardes",
+		"start_offset": 0,
+		"end_offset":   23,
+		"token_count":  5,
+		"start":        0.0,
+		"end":          2.8,
+		"speakers":     []string{"int1", "int2"},
+		"entity_ids":   []string{"e1"},
+	}
+	if got := chunkFields(chunk); !reflect.DeepEqual(got, want) {
+		t.Fatalf("chunkFields = %v, want %v", got, want)
+	}
+}
+
+func TestChunkFieldsOmitsAudioFieldsOfDocumentChunks(t *testing.T) {
+	got := chunkFields(models.Chunk{ChunkID: "chunk_000", Text: "texto", EndOffset: 5})
+
+	for _, key := range []string{"start", "end", "speakers"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("%s present in a document chunk: %v", key, got)
+		}
 	}
 }

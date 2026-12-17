@@ -15,6 +15,19 @@ y este proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
   (`zh`, `yue`), solo con `docker-compose.gpu.yml`. Descarga con
   `MODELS=qwen-asr make setup-models`.
 - whisper en GPU con `docker-compose.gpu.yml` (imagen con `CUDA=true`, cuBLAS 12.8).
+- Diarización de audio con `diarize=true`: servicios `nemotron` (Nemotron 3 Diarization,
+  hasta 8 hablantes) y `pyannote` (community-1, con `num_speakers` mayor que 8), en CPU en
+  el compose base y en GPU con `docker-compose.gpu.yml` (imágenes con `CUDA=true`). Si el
+  diarizador no está desplegado o falla, falla el trabajo.
+- Campo opcional `num_speakers` en `POST /v1/documents/upload` (y `--num-speakers` en
+  `tools/client`). Sin `diarize=true` o si no es un entero ≥ 1, `400 invalid_num_speakers`.
+- JSON de audio: `metadata_audio` con `asr_model`, `diarization_model` y `speakers`
+  (`id`, `speech_seconds`, `turns`); `audio_segments` con `start_offset`, `end_offset` y
+  `speaker`; chunks de audio con `start`, `end` y `speakers`.
+- `POST /transcribe` (whisper y qwen-asr) acepta `word_timestamps`, y los servicios de
+  audio devuelven el modelo usado (`model`).
+- `make setup-models` descarga `nemotron` y `pyannote` (este exige `HF_TOKEN`); `doctor`
+  avisa si faltan.
 
 ### Changed
 - whisper pasa de `large-v2` a `large-v3-turbo`
@@ -26,6 +39,10 @@ y este proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
 - `ctranslate2==4.9.0` fijado en whisper.
 - `download_models.py` admite revisión fijada y descarga directa a `models/<dir>/`
   (Qwen), y calcula el sha256 del manifiesto por bloques.
+- El hablante ya no se escribe dentro del texto del chunk de audio (`[hablante]: `): va en
+  un campo aparte y los chunks juntan segmentos de varios hablantes.
+- `audio_segments` se guarda en el almacén de artefactos (en Redis queda la referencia
+  `sha256:`) y el GC lo recorre. `completion-worker` y `audio-worker` deben desplegarse a la vez.
 
 ### Fixed
 - Offsets de los chunks de audio: eran índices de segmento y ahora son posiciones
@@ -35,6 +52,11 @@ y este proyecto adhiere a [Semantic Versioning](https://semver.org/lang/es/).
   sobrantes partidos a media palabra.
 - El cliente de audio no reintenta un `ReadTimeout`: whisper seguía transcribiendo
   y cada reintento repetía el trabajo.
+- whisper responde a `GET /health` mientras transcribe (antes no atendía nada y el
+  healthcheck de Docker fallaba con audios largos); sigue atendiendo las
+  transcripciones de una en una.
+- `make package` guarda también las imágenes del overlay de GPU con el que arranca
+  `install.sh`: faltaban `qwen-asr`, `vllm-minicpm` y docling con CUDA.
 - `docs/API.md` sincronizada con el código: nombres de evento SSE, campos inexistentes
   (`results_url`, `error_detail`, `detail`), estados de job, tipos de fichero aceptados,
   `DELETE /v1/documents/{id}` que no estaba documentado, tabla de errores y nombres de

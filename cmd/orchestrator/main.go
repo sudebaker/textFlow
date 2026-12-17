@@ -1071,6 +1071,17 @@ func uploadHandler(c *gin.Context) {
 		return
 	}
 
+	diarizeVal := strings.ToLower(c.PostForm("diarize"))
+	diarize := diarizeVal == "true" || diarizeVal == "1" || diarizeVal == "yes"
+	numSpeakers, err := models.NormalizeNumSpeakers(c.PostForm("num_speakers"), diarize)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{
+			Error:  "invalid_num_speakers",
+			Detail: err.Error(),
+		})
+		return
+	}
+
 	// Check spreadsheet size and row limits
 	if ext == ".csv" || ext == ".xls" || ext == ".xlsx" {
 		// Check file size
@@ -1275,9 +1286,9 @@ func uploadHandler(c *gin.Context) {
 
 	if ext == ".mp3" || ext == ".wav" || ext == ".m4a" || ext == ".ogg" {
 		jobMsg.ContentType = models.ContentTypeAudio
-		diarizeVal := c.PostForm("diarize")
-		jobMsg.Diarize = strings.ToLower(diarizeVal) == "true" || strings.ToLower(diarizeVal) == "1" || strings.ToLower(diarizeVal) == "yes"
+		jobMsg.Diarize = diarize
 		jobMsg.Language = language
+		jobMsg.NumSpeakers = numSpeakers
 		targetQueue = cfg.AudioQueue
 	} else if ext == ".jpg" || ext == ".jpeg" || ext == ".png" {
 		jobMsg.ContentType = models.ContentTypeImage
@@ -1391,23 +1402,7 @@ func downloadHandler(c *gin.Context) {
 		// Compress embeddings in chunks
 		chunks := make([]map[string]interface{}, len(results.Chunks))
 		for i, chunk := range results.Chunks {
-			chunkData := map[string]interface{}{
-				"chunk_id":     chunk.ChunkID,
-				"text":         chunk.Text,
-				"start_offset": chunk.StartOffset,
-				"end_offset":   chunk.EndOffset,
-			}
-
-			// Add optional fields if present
-			if chunk.TokenCount > 0 {
-				chunkData["token_count"] = chunk.TokenCount
-			}
-			if len(chunk.EntityIDs) > 0 {
-				chunkData["entity_ids"] = chunk.EntityIDs
-			}
-			if len(chunk.Inferences) > 0 {
-				chunkData["inferences"] = chunk.Inferences
-			}
+			chunkData := chunkFields(chunk)
 
 			if len(chunk.Embeddings) > 0 {
 				buf := new(bytes.Buffer)
@@ -1504,6 +1499,36 @@ func validateFeatures(featuresStr string) []string {
 	}
 
 	return validatedFeatures
+}
+
+// chunkFields returns the fields of a chunk in the default /download payload,
+// without its embeddings: optional fields only when present.
+func chunkFields(chunk models.Chunk) map[string]interface{} {
+	chunkData := map[string]interface{}{
+		"chunk_id":     chunk.ChunkID,
+		"text":         chunk.Text,
+		"start_offset": chunk.StartOffset,
+		"end_offset":   chunk.EndOffset,
+	}
+	if chunk.TokenCount > 0 {
+		chunkData["token_count"] = chunk.TokenCount
+	}
+	if chunk.Start != nil {
+		chunkData["start"] = *chunk.Start
+	}
+	if chunk.End != nil {
+		chunkData["end"] = *chunk.End
+	}
+	if len(chunk.Speakers) > 0 {
+		chunkData["speakers"] = chunk.Speakers
+	}
+	if len(chunk.EntityIDs) > 0 {
+		chunkData["entity_ids"] = chunk.EntityIDs
+	}
+	if len(chunk.Inferences) > 0 {
+		chunkData["inferences"] = chunk.Inferences
+	}
+	return chunkData
 }
 
 // buildCompressedResults assembles the default /download payload (gzip

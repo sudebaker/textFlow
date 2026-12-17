@@ -24,7 +24,9 @@ class TranscriptionFlow:
             return "qwen"
         return "whisper"
 
-    def transcribe(self, audio_bytes: bytes, filename: str, language: Optional[str] = None) -> TranscriptionResult:
+    def transcribe(
+        self, audio_bytes: bytes, filename: str, language: Optional[str] = None, word_timestamps: bool = False
+    ) -> TranscriptionResult:
         if not language:
             detection = self._whisper.detect_language(audio_bytes, filename)
             language = detection.language
@@ -32,4 +34,6 @@ class TranscriptionFlow:
 
         engine = self.engine_for(language)
         logger.info(f"Transcribing {filename} in {language} with {engine}")
-        return self._engines[engine].transcribe(audio_bytes=audio_bytes, filename=filename, language=language)
+        return self._engines[engine].transcribe(
+            audio_bytes=audio_bytes, filename=filename, language=language, word_timestamps=word_timestamps
+        )

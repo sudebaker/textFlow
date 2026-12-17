@@ -8,7 +8,7 @@ textFlow extrae, analiza y enriquece contenido de documentos, imágenes y archiv
 
 ## 🚀 Quick Start
 
-Requisitos: **docker + compose v2** y un **backend ML que tú proves** (embeddings + LLM para inferences; p.ej. Ollama/OpenAI-compat/vLLM). Los modelos de fichero local (GLiNER, whisper, docling y, con GPU, Qwen3-ASR) los baja el repo.
+Requisitos: **docker + compose v2** y un **backend ML que tú proves** (embeddings + LLM para inferences; p.ej. Ollama/OpenAI-compat/vLLM). Los modelos de fichero local (GLiNER, whisper, docling, Nemotron, pyannote y, con GPU, Qwen3-ASR) los baja el repo.
 
 ```bash
 # 1. Configura tus backends (embeddings + LLM de inferencia)
@@ -78,7 +78,7 @@ Document ──▶ [Orchestrator] ───────▶ │  extract_text que
 | `metadata-worker` | Python | — | Analytics de texto | No |
 | `inference-worker` | Python | — | Micro-inferencias con vLLM | Sí |
 | `completion-worker` | Python | — | Agregación de resultados, webhooks | No |
-| `audio-worker` | Python | — | Detección de idioma y transcripción (Whisper; Qwen3-ASR para chino con GPU) | Opcional |
+| `audio-worker` | Python | — | Detección de idioma, transcripción (Whisper; Qwen3-ASR para chino con GPU) y diarización (Nemotron; pyannote con más de 8 hablantes) | Opcional |
 | `image-worker` | Python | — | Análisis multimodal LLM | Sí |
 | `regex-entity-extractor` | Go | 8081 | Extracción PII (email, teléfono, IBAN...) | No |
 
@@ -98,7 +98,8 @@ Document ──▶ [Orchestrator] ───────▶ │  extract_text que
 - **Procesamiento multimodal:** Documentos (PDF, DOCX, PPTX), imágenes, audio, spreadsheets
 - **Embeddings agnósticos:** el backend que tú proveas vía `EMBEDDINGS_BASE_URL` (dims vía `EMBEDDINGS_DIMENSION`)
 - **Reconocimiento de entidades:** GLiNER (PERSON, ORGANIZATION, LOCATION, MONEY) + 20+ patterns regex (EMAIL, PHONE, IBAN, DNI, etc.)
-- **Transcripción de audio:** detección de idioma (o `language` en la petición) y Whisper large-v3-turbo con VAD; con GPU, el chino va a Qwen3-ASR (diarización por speaker pendiente de implementar)
+- **Transcripción de audio:** detección de idioma (o `language` en la petición) y Whisper large-v3-turbo con VAD; con GPU, el chino va a Qwen3-ASR
+- **Diarización de audio:** con `diarize=true`, cada segmento y chunk lleva sus hablantes (`int1`, `int2`…) y la salida incluye tiempo de habla y turnos por hablante; Nemotron 3 hasta 8 hablantes y pyannote con `num_speakers` > 8
 - **Análisis de imágenes:** LLM multimodal para extracción del texto visible
 - **API REST:** Upload, polling con SSE streaming, batch processing
 - **Webhook notifications:** Notificaciones al completar
@@ -296,6 +297,8 @@ models/
 ├── whisper/                   # Audio faster-whisper-large-v3-turbo (~1.6 GB)
 ├── qwen3-asr-1.7b/            # Audio en chino con GPU (~4.7 GB)
 ├── qwen3-forcedaligner-0.6b/  # Alineador de Qwen3-ASR (~1.8 GB)
+├── nemotron-3-diarization/    # Diarización (~400 MB)
+├── pyannote-community-1/      # Diarización de más de 8 hablantes (~33 MB)
 ├── docling/                   # Artefactos Docling (~900 MB)
 ├── huggingface_cache/         # hub cache HF (CAS compartido)
 └── MANIFEST.txt               # ruta+sha256 relativas
@@ -371,7 +374,7 @@ ls -la models/gliner-small-v2.1/
 | `docs/API.md` | Referencia completa de la API REST |
 | `docs/deployment-guide.md` | Guía de despliegue air-gapped y verificación |
 | `docs/MODELS.md` | Inventario canónico de modelos (fuente de verdad) |
-| `docs/GPU.md` | GPU, Docling CUDA, Whisper y Qwen3-ASR, reparto de memoria, benchmarks |
+| `docs/GPU.md` | GPU, Docling CUDA, Whisper, Qwen3-ASR y diarización, reparto de memoria, benchmarks |
 | `docs/ARCHITECTURE.md` | Pipeline, artefactos, profiles, stages |
 | `docs/CONFIGURATION.md` | Referencia env + compose |
 | `docs/PERFORMANCE.md` | Cómo reproducir benchmarks |

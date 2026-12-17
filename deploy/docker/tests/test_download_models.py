@@ -14,7 +14,7 @@ from download_models import (  # noqa: E402
 
 
 def test_catalog_only_local_file_models():
-    assert set(CATALOG) == {"gliner", "whisper", "qwen-asr", "docling"}
+    assert set(CATALOG) == {"gliner", "whisper", "qwen-asr", "nemotron", "pyannote", "docling"}
 
 
 def test_endpoint_models_never_in_catalog():
@@ -58,7 +58,16 @@ def test_expand_unknown_lists_valid_options():
 
 def test_expand_all_is_full_catalog_with_deps():
     got = expand_selection(["all"])
-    assert got == ["gliner", "gliner_deberta_tokenizer", "whisper", "qwen-asr", "qwen-forcedaligner", "docling"]
+    assert got == [
+        "gliner",
+        "gliner_deberta_tokenizer",
+        "whisper",
+        "qwen-asr",
+        "qwen-forcedaligner",
+        "nemotron",
+        "pyannote",
+        "docling",
+    ]
 
 
 def test_expand_empty_selection_is_error():

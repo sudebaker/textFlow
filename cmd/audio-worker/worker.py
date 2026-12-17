@@ -1,13 +1,17 @@
 import asyncio
 import json
 import os
-from typing import Any, Dict
+from functools import partial
+from typing import Any, Dict, Optional, Tuple
 
 import aio_pika
-from segment_chunker import SegmentChunker
+from diarization import DiarizationFlow
+from segment_chunker import SegmentChunker, segment_offsets
+from speakers import speaker_stats, split_by_speaker
 from transcription import TranscriptionFlow
 
-from pkg.audio_client.client import TranscriptionClientPool
+from pkg.audio_client.client import DiarizationClientPool, TranscriptionClientPool
+from pkg.audio_client.models import DiarizationResult, TranscriptionResult
 from pkg.worker_common.artifact_store import STORE
 from pkg.worker_common.async_base import BaseAsyncWorker
 from pkg.worker_common.inference_dispatch import (
@@ -38,6 +42,9 @@ class AudioWorker(BaseAsyncWorker):
         whisper = TranscriptionClientPool("whisper", "http://whisper:9666")
         qwen = TranscriptionClientPool("qwen", "http://qwen-asr:8080") if os.getenv("QWEN_URLS") else None
         self.transcription = TranscriptionFlow(whisper=whisper, qwen=qwen)
+        nemotron = DiarizationClientPool("nemotron", "http://nemotron:8080") if os.getenv("NEMOTRON_URLS") else None
+        pyannote = DiarizationClientPool("pyannote", "http://pyannote:8080") if os.getenv("PYANNOTE_URLS") else None
+        self.diarization = DiarizationFlow(nemotron=nemotron, pyannote=pyannote)
         self.chunker = SegmentChunker(max_chars=AUDIO_CHUNK_MAX_CHARS)
         self.pipeline = PipelineDefinition.load()
 
@@ -64,6 +71,31 @@ class AudioWorker(BaseAsyncWorker):
             chunks=chunks,
         )
 
+    async def _transcribe(
+        self, message: Dict[str, Any], audio_bytes: bytes
+    ) -> Tuple[TranscriptionResult, Optional[DiarizationResult]]:
+        """Transcribe the audio and, if asked, diarize it at the same time and give each segment its speaker.
+
+        When diarizing, the diarizer is checked before transcribing, and a failure of either service fails the job.
+        """
+        filename = message.get("filename", "audio")
+        transcribe = partial(
+            self.transcription.transcribe, audio_bytes=audio_bytes, filename=filename, language=message.get("language")
+        )
+        loop = asyncio.get_running_loop()
+        if not message.get("diarize"):
+            return await loop.run_in_executor(None, transcribe), None
+
+        num_speakers = message.get("num_speakers")
+        self.diarization.engine_for(num_speakers)
+        result, diarization = await asyncio.gather(
+            loop.run_in_executor(None, partial(transcribe, word_timestamps=True)),
+            loop.run_in_executor(None, partial(self.diarization.diarize, audio_bytes, filename, num_speakers)),
+        )
+        result.segments = split_by_speaker(result.segments or [], diarization.turns)
+        result.text = " ".join(segment.text for segment in result.segments)
+        return result, diarization
+
     async def process_message(self, message: Dict[str, Any]) -> None:
         job_id = message.get("job_id")
 
@@ -82,15 +114,7 @@ class AudioWorker(BaseAsyncWorker):
 
             self._raise_if_cancelled(job_id)
 
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: self.transcription.transcribe(
-                    audio_bytes=audio_bytes,
-                    filename=message.get("filename", "audio"),
-                    language=message.get("language"),
-                ),
-            )
+            result, diarization = await self._transcribe(message, audio_bytes)
 
             text = result.text
             chunks = self.chunker.chunk(result)
@@ -103,11 +127,13 @@ class AudioWorker(BaseAsyncWorker):
             audio_metadata = {
                 "language": result.language,
                 "duration_seconds": result.duration_seconds,
-                # Diarization is not implemented by the whisper service; never
-                # claim speaker labels that do not exist.
-                "has_diarization": False,
                 "segment_count": len(result.segments) if result.segments else 0,
+                "asr_model": result.model,
+                "has_diarization": diarization is not None,
             }
+            if diarization:
+                audio_metadata["diarization_model"] = diarization.model
+                audio_metadata["speakers"] = speaker_stats(result.segments)
             set_job_key(
                 self.redis_client,
                 job_id,
@@ -116,12 +142,19 @@ class AudioWorker(BaseAsyncWorker):
             )
 
             if result.segments:
-                set_job_key(
-                    self.redis_client,
-                    job_id,
-                    "audio_segments",
-                    json.dumps([s.__dict__ for s in result.segments]),
-                )
+                segments = [
+                    {
+                        "start": s.start,
+                        "end": s.end,
+                        "start_offset": start_offset,
+                        "end_offset": end_offset,
+                        **({"speaker": s.speaker} if s.speaker else {}),
+                        "text": s.text,
+                    }
+                    for s, (start_offset, end_offset) in zip(result.segments, segment_offsets(result.segments))
+                ]
+                segments_ref = STORE.put(json.dumps(segments).encode("utf-8"))
+                set_job_key(self.redis_client, job_id, "audio_segments", segments_ref)
 
             self.redis_client.hset(f"orchestrator:job:{job_id}:steps", "audio", "completed")
             self.event_bus.publish_stage_event(

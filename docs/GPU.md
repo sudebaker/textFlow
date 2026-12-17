@@ -24,7 +24,7 @@ docker compose -f deploy/docker/docker-compose.yml \
 
 `docker-compose.gpu.yml` activa `runtime: nvidia` + `DOCLING_DEVICE=cuda`
 en el servicio `docling` y `*_DEVICE=cuda` en workers que lo soportan,
-construye `whisper` con CUDA y añade el servicio `qwen-asr`.
+construye `whisper`, `nemotron` y `pyannote` con CUDA y añade el servicio `qwen-asr`.
 
 ### Camino host-specific — workaround nvidia-uvm en este host
 
@@ -88,13 +88,18 @@ paralelo); Docling controla su page batching interno — dos niveles distintos.
 
 - `ENTITIES_DEVICE=cuda`, `GLINER_BATCH_SIZE` — independiente de `EXTRACTION_CONCURRENCY`.
 
-### Audio (whisper y Qwen3-ASR)
+### Audio (whisper, Qwen3-ASR y diarización)
 
 - `whisper`: el overlay construye la imagen con `CUDA=true` (cuBLAS 12.8) y fija
   `DEVICE=cuda`; `COMPUTE_TYPE=int8` también en GPU. CPU y GPU comparten la
   etiqueta de imagen: al pasar de una a otra, reconstruye `whisper`.
 - `qwen-asr` (solo en el overlay): Qwen3-ASR-1.7B + alineador en `bfloat16`.
   El audio-worker le manda el chino (`zh`, `yue`); el resto de idiomas va a whisper.
+- `nemotron` y `pyannote`: diarización con `diarize=true`, Nemotron 3 en `float32`
+  y pyannote solo con `num_speakers` > 8. Corren a la vez que la transcripción.
+  Como whisper, el overlay los construye con `CUDA=true` (torch cu128) y fija
+  `DEVICE=cuda`; sin él corren en CPU. CPU y GPU comparten etiqueta de imagen:
+  al cambiar, reconstruye.
 
 Medido en una L40:
 
@@ -102,6 +107,8 @@ Medido en una L40:
 |---|---|---|
 | `whisper` (large-v3-turbo, `int8`) | 1,3-1,5 GB | RTF ≈ 0,02 (1 h de audio en 1 min 26 s) |
 | `qwen-asr` (`bfloat16`, trozos de 30 s) | 6,9 GB con 60 s de audio; hasta 12,3 GB con 1 h | RTF ≈ 0,03 (1 h en 1 min 43 s) |
+| `nemotron` (`float32`) | 1,0 GB con 1 h | RTF ≈ 0,0014 (1 h en 5 s) |
+| `pyannote` | 2,5 GB con 1 h | RTF ≈ 0,01 (1 h en 37 s) |
 
 En las pruebas, la salida en GPU coincide con la de CPU (castellano con whisper y chino con Qwen).
 
@@ -109,11 +116,12 @@ En las pruebas, la salida en GPU coincide con la de CPU (castellano con whisper 
 
 `vllm-minicpm` arranca con `--gpu-memory-utilization 0.85`: reserva al
 arrancar el 85 % de la memoria total, la use o no. En una L40 (48 GB) deja
-unos 7 GB para el resto, que no bastan para `whisper` y `qwen-asr` juntos
-(8,2 GB tras 60 s de audio y más con audios largos):
+unos 7 GB para el resto, que no bastan para los servicios de audio: `whisper` y
+`qwen-asr` ocupan 8,2 GB tras 60 s de audio (más con audios largos), y
+`nemotron` y `pyannote` suman unos 3,5 GB:
 
-- si vLLM arranca antes, `qwen-asr` se queda sin memoria al cargar o en mitad de un audio;
-- si arrancan antes `whisper` y `qwen-asr`, vLLM falla al arrancar porque no encuentra libre esa fracción.
+- si vLLM arranca antes, los servicios de audio se quedan sin memoria al cargar o en mitad de un audio;
+- si arrancan antes los servicios de audio, vLLM falla al arrancar porque no encuentra libre esa fracción.
 
 Opciones: bajar `--gpu-memory-utilization` (0,6 en una L40 deja unos 19 GB,
 a costa de caché de vLLM), dedicar otra GPU a vLLM (`CUDA_VISIBLE_DEVICES`) o
@@ -131,7 +139,7 @@ no desplegar `vllm-minicpm` y apuntar `VISION_LLM_BASE_URL` a otro backend.
 - `CUDA unknown error` → es el workaround `nvidia-uvm` — usa el Compose montado explícitamente, no `--gpus` CDI.
 - `OSError: CUDA not available` en Docling/health → `DOCLING_DEVICE` quedó en `cpu`.
 - OOM en Docling/workers → baja `DOCLING_PERF_PAGE_BATCH_SIZE` o `EXTRACTION_CONCURRENCY`.
-- vLLM no arranca o `qwen-asr` se queda sin memoria → ver «Reparto de la memoria de la GPU».
+- vLLM no arranca o `qwen-asr`, `nemotron` o `pyannote` se quedan sin memoria → ver «Reparto de la memoria de la GPU».
 
 ## Referencias
 

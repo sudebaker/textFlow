@@ -122,6 +122,26 @@ services:
       start_period: 60s
     restart: unless-stopped
 
+  nemotron:
+    build:
+      args:
+        CUDA: "true"
+    runtime: nvidia
+    environment:
+      - DEVICE=cuda
+      - CUDA_VISIBLE_DEVICES=0
+      - NVIDIA_VISIBLE_DEVICES=0
+
+  pyannote:
+    build:
+      args:
+        CUDA: "true"
+    runtime: nvidia
+    environment:
+      - DEVICE=cuda
+      - CUDA_VISIBLE_DEVICES=0
+      - NVIDIA_VISIBLE_DEVICES=0
+
   # Vision OCR serving (vLLM): MiniCPM-V 4.5. Alternative without GPU hardware:
   # point VISION_LLM_BASE_URL at any external OpenAI-compatible backend and
   # skip this service entirely.

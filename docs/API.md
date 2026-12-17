@@ -156,7 +156,7 @@ curl -X POST http://localhost:8080/v1/documents/process \
 | **Documents** | `.pdf`, `.txt`, `.doc`, `.docx`, `.ppt`, `.pptx` | 10 MB | Text extraction via Docling |
 | **Spreadsheets** | `.xls`, `.xlsx`, `.csv`, `.json` | 5 MB | Flattened to text with max 2,000 rows |
 | **Images** | `.jpg`, `.jpeg`, `.png` | 10 MB | Analysis via Multimodal LLM |
-| **Audio** | `.mp3`, `.wav`, `.m4a`, `.ogg` | 500 MB | Language detection + transcription: Whisper, or Qwen3-ASR for Chinese on GPU (diarization not implemented) |
+| **Audio** | `.mp3`, `.wav`, `.m4a`, `.ogg` | 500 MB | Language detection + transcription: Whisper, or Qwen3-ASR for Chinese on GPU. Optional speaker diarization (`diarize=true`) |
 
 **Request:**
 ```
@@ -193,7 +193,8 @@ https://example.com/webhook
    - Only those two names are accepted. Anything else is dropped with a warning and an
      `invalid_features_total{reason="unknown_feature"}` metric; an empty or whitespace-only
      entry is ignored. There is no separate cap on how many features a request may list.
-- `diarize` (boolean, optional): **Audio files only.** Accepted for API compatibility but **not implemented** — the whisper service ignores it. Speaker diarization is planned future work. Default: `false`. Ignored for non-audio files.
+- `diarize` (boolean, optional): **Audio files only.** `true`, `1` or `yes` turns on speaker diarization: each segment and chunk of the transcript gets its speakers (`int1`, `int2`…). Needs the `nemotron` service (and `pyannote` for more than 8 speakers); if the diarizer is not deployed or fails, the job fails. Default: `false`. Ignored for non-audio files. See **§4b Speaker diarization**.
+- `num_speakers` (integer, optional): **Audio files only, and only with `diarize=true`.** Expected number of speakers, a whole number of at least 1. Up to 8 it is ignored (Nemotron finds the speakers on its own); above 8 the audio is diarized with pyannote and that number. A value that is not a whole number ≥ 1, or any value without `diarize=true`, is rejected with `400 invalid_num_speakers` (validated for every upload, used only for audio).
 - `language` (string, optional): **Audio files only.** Language code of the audio (`es`, `ru`, `zh`…), trimmed and lower-cased. It must be one of the 100 codes supported by faster-whisper, otherwise the upload is rejected with `400 invalid_language` (validated for every upload, used only for audio). When omitted, the audio-worker detects the language with whisper. See **§4c Language and transcription engine**.
 - `notify_webhook` (string, optional): Webhook URL to notify when job completes. If not provided, uses `WEBHOOK_URL` from server config.
 
@@ -219,6 +220,7 @@ https://example.com/webhook
 - `400 Bad Request`: File exceeds size limit (`file_too_large`)
 - `400 Bad Request`: CSV/Excel exceeds row limit
 - `400 Bad Request`: Unknown `language` code (`invalid_language`)
+- `400 Bad Request`: `num_speakers` is not a whole number ≥ 1, or comes without `diarize=true` (`invalid_num_speakers`)
 - `429 Too Many Requests`: Rate limit exceeded (100 req/sec per IP)
 - `500 Internal Server Error`: Failed to save or queue job
 
@@ -232,7 +234,7 @@ curl -X POST http://localhost:8080/v1/documents/upload \
   -F "notify_webhook=https://myapp.com/webhook"
 ```
 
-**Upload audio (standard transcription; diarize is not implemented):**
+**Upload audio (transcription only):**
 ```bash
 curl -X POST http://localhost:8080/v1/documents/upload \
   -F "file=@meeting_recording.mp3" \
@@ -244,6 +246,21 @@ curl -X POST http://localhost:8080/v1/documents/upload \
 curl -X POST http://localhost:8080/v1/documents/upload \
   -F "file=@interview.wav" \
   -F "language=es"
+```
+
+**Upload audio with speaker diarization:**
+```bash
+curl -X POST http://localhost:8080/v1/documents/upload \
+  -F "file=@meeting_recording.mp3" \
+  -F "diarize=true"
+```
+
+**Upload audio of a meeting with more than 8 speakers (diarized with pyannote):**
+```bash
+curl -X POST http://localhost:8080/v1/documents/upload \
+  -F "file=@assembly.wav" \
+  -F "diarize=true" \
+  -F "num_speakers=12"
 ```
 
 **Upload audio with inferences (requires vLLM):**
@@ -357,7 +374,7 @@ All jobs follow the same pipeline stages regardless of file type (documents, aud
 | File Type | Pipeline Stages | Notes |
 |-----------|-----------------|-------|
 | **Documents** (PDF, DOCX, etc.) | extracting → embedding → entities → metadata → inferences → completed | Docling extracts text, then standard NLP pipeline |
-| **Audio** (MP3, WAV, etc.) | extracting (transcription) → embedding → entities → metadata → inferences → completed | Whisper transcribes audio (VAD applied). Diarization is NOT implemented (see §4b). |
+| **Audio** (MP3, WAV, etc.) | extracting (transcription) → embedding → entities → metadata → inferences → completed | Whisper (or Qwen3-ASR for Chinese on GPU) transcribes audio (VAD applied); with `diarize=true` the transcript is split by speaker (see §4b). |
 | **Images** (JPG, PNG, etc.) | extracting (analysis) → embedding → entities → metadata → inferences → completed | image-analyzer extracts the visible TEXT (`/analyze`); `full` also requests a semantic description (`/describe`, single field, never embedded). Text is processed through the downstream stages. |
 | **Spreadsheets** (CSV, XLSX, etc.) | extracting → embedding → entities → metadata → inferences → completed | Rows flattened into text blocks (max 2,000 rows), then standard pipeline |
 
@@ -564,22 +581,19 @@ ia_text_invalid_features_total{reason="duplicate"} 3
 
 ---
 
-### 4b. Diarize Parameter
+### 4b. Speaker diarization
 
-**Status: NOT IMPLEMENTED (planned future work).**
+**Overview:** with `diarize=true` the audio-worker transcribes and diarizes the audio at the same time, gives each transcribed word to a speaker and rebuilds the segments so that each one belongs to a single speaker. The diarization services run on CPU in the base Compose stack and on GPU with `docker-compose.gpu.yml`. On CPU, Nemotron takes about 1/25 of the audio length, but pyannote takes about as long as the audio, and up to twice as long while whisper transcribes on the same CPU: raise `PYANNOTE_TIMEOUT` (default 300 s) for audios of more than a couple of minutes.
 
-**Overview:** The `diarize` parameter is accepted by the API for audio files, but speaker diarization is **not implemented** in the current pipeline. The `whisper` service (`deploy/docker/whisper/app/main.py`) ignores the `diarize` field, so enabling it has no effect on the transcript output.
+1. Diarizer: Nemotron 3 Diarization (`nemotron` service), which finds the number of speakers on its own and handles up to 8. With `num_speakers` above 8, pyannote community-1 (`pyannote` service) with that number. The worker checks that the diarizer is deployed (`NEMOTRON_URLS` / `PYANNOTE_URLS`) before transcribing; if it is not, the job fails without calling the transcription engine.
+2. Transcription and diarization run in parallel. The engine returns word timestamps (`word_timestamps=true` in `/transcribe`). If either service fails, the job fails: there is no fallback to a transcript without speakers.
+3. Each word goes to the speaker turn that overlaps it the most or, when none does, to the nearest one. Ties go to the turn closest to the middle of the word, then to the one that starts first.
+4. Segments are rebuilt from the words: a segment ends where the engine ended one, at every change of speaker and after every word that ends a sentence (`.?!。？！`). Speakers are renamed `int1`, `int2`… in order of their first word; a speaker of the diarizer without words does not appear.
+5. Chunks hold whole segments up to `AUDIO_CHUNK_MAX_CHARS` (1500) characters, whatever their speaker, and list their speakers in `speakers`. Speaker labels never go into `text`, so embeddings, entities and inferences receive the same text as without diarization.
 
-**What actually happens today:**
-1. **Whisper Transcription:** Audio is transcribed to text via Whisper (faster-whisper), which includes VAD (voice activity detection) to skip silence segments.
-2. **No diarization:** No speaker labels are produced. The flag is accepted and forwarded to the worker, but silently dropped by the whisper service.
+Labels only identify speakers within one job: `int1` in two jobs is not the same person (there is no speaker identification). Without `diarize`, the output is the transcript as before, with `has_diarization: false` and no `speaker` or `speakers` fields.
 
-**Planned future implementation:**
-- Real speaker diarization (e.g. via `pyannote.audio`) was attempted previously and never worked reliably in this stack.
-- If implemented later, transcripts would include speaker labels (e.g. `[Speaker 1]`, `[Speaker 2]`) and flow through downstream stages.
-- This is a deliberate future backlog item; not a current feature.
-
-**Example (current behavior — diarize is accepted but has no effect):**
+**Example:**
 ```bash
 curl -X POST http://localhost:8080/v1/documents/upload \
   -F "file=@meeting_recording.mp3" \
@@ -596,7 +610,7 @@ curl -X POST http://localhost:8080/v1/documents/upload \
 2. Engine: `zh` and `yue` go to the `qwen-asr` service (Qwen3-ASR-1.7B with its forced aligner) when it is deployed, which only happens with `docker-compose.gpu.yml`. Every other language, and Chinese without GPU, goes to whisper (large-v3-turbo).
 3. Transcription: the chosen engine receives the language, so it does not detect it again.
 
-Both engines return the same contract (`text`, `language`, `duration_seconds`, `segments`). Qwen3-ASR segments are cut at sentence punctuation (`.?!。？！`). `metadata_audio.language` holds the language used. If the chosen engine fails, the job fails (there is no fallback to the other engine).
+Both engines return the same contract (`text`, `language`, `duration`, `model`, `segments`). Qwen3-ASR segments are cut at sentence punctuation (`.?!。？！`). `metadata_audio.language` holds the language used. If the chosen engine fails, the job fails (there is no fallback to the other engine).
 
 ---
 
@@ -613,8 +627,9 @@ Both engines return the same contract (`text`, `language`, `duration_seconds`, `
 - `image_ocr_text` — text visible in the image (also the common `text` field).
 - `image_description` — semantic description; a string for `full`, `null` for `rag` (always present for image jobs, never chunked or embedded).
 - `metadata_image` — `{language, description}`.
-- `metadata_audio` — `{language, duration_seconds, has_diarization, segment_count}` (`has_diarization` is always `false`: diarization is not implemented).
-- `audio_segments` — timed transcript segments when available.
+- `metadata_audio` — `{language, duration_seconds, segment_count, asr_model, has_diarization}`; with diarization, also `diarization_model` and `speakers`: one `{id, speech_seconds, turns}` per speaker in order of appearance (`speech_seconds` adds up the speaker's segments; a turn is a run of consecutive segments of the speaker).
+- `audio_segments` — timed transcript segments `{start, end, start_offset, end_offset, speaker, text}`: `start`/`end` in seconds, `start_offset`/`end_offset` the position of the segment in `text` (to take an entity to its segment and speaker), and `speaker` only with diarization.
+- Audio chunks also carry `start`/`end` (seconds of their first and last segment) and, with diarization, `speakers` (in order of appearance).
 - `embeddings_degraded` — `true` when the embeddings backend failed for part of the batch (successful vectors are kept).
 
 **Path Parameters:**
@@ -671,6 +686,41 @@ Content-Type: application/json
     "language": "en",
     "word_count": 5432
   }
+}
+```
+
+**Audio fields with diarization** (other fields as above):
+```json
+{
+  "metadata_audio": {
+    "language": "es",
+    "duration_seconds": 140.0,
+    "segment_count": 41,
+    "asr_model": "faster-whisper-large-v3-turbo",
+    "has_diarization": true,
+    "diarization_model": "nemotron-3-diarization",
+    "speakers": [
+      {"id": "int1", "speech_seconds": 47.5, "turns": 3},
+      {"id": "int2", "speech_seconds": 80.65, "turns": 3}
+    ]
+  },
+  "audio_segments": [
+    {"start": 32.48, "end": 33.26, "start_offset": 621, "end_offset": 635, "speaker": "int1", "text": "Buenas tardes."},
+    {"start": 33.46, "end": 34.72, "start_offset": 636, "end_offset": 660, "speaker": "int2", "text": "Buenas tardes, ¿qué tal?"}
+  ],
+  "chunks": [
+    {
+      "chunk_id": "chunk_000",
+      "text": "...",
+      "start_offset": 0,
+      "end_offset": 1457,
+      "token_count": 364,
+      "start": 0.86,
+      "end": 104.01,
+      "speakers": ["int1", "int2"],
+      "embedding_compressed": "H4sI..."
+    }
+  ]
 }
 ```
 
@@ -864,8 +914,10 @@ The orchestrator depends on external services for different processing stages. A
 | Service | Purpose | Input | Output | Notes |
 |---------|---------|-------|--------|-------|
 | **Docling** | Document extraction | PDF, DOCX, PPTX, images | Extracted text, chunks, markdown | HTTP service; handles Documents category |
-| **Whisper** | Language detection + audio transcription | MP3, WAV, M4A, OGG, FLAC | Language; transcript text (VAD applied; diarization not implemented) | Runs as the `whisper` service in this repo; handles Audio category |
+| **Whisper** | Language detection + audio transcription | MP3, WAV, M4A, OGG, FLAC | Language; transcript text (VAD applied), with word timestamps on request | Runs as the `whisper` service in this repo; handles Audio category |
 | **Qwen3-ASR** (GPU only) | Chinese transcription | Audio decoded with ffmpeg | Same contract as Whisper | Runs as the `qwen-asr` service with `docker-compose.gpu.yml` |
+| **Nemotron 3 Diarization** | Speaker diarization, up to 8 speakers | Audio decoded with ffmpeg | Speaker turns | Runs as the `nemotron` service (CPU, or GPU with `docker-compose.gpu.yml`); only with `diarize=true` |
+| **pyannote community-1** | Speaker diarization with more than 8 speakers | Audio decoded with ffmpeg + number of speakers | Speaker turns | Runs as the `pyannote` service (CPU, or GPU with `docker-compose.gpu.yml`); only with `num_speakers` > 8 |
 | **image-analyzer** (Multimodal LLM) | Image OCR + optional description | JPG, PNG, WEBP, BMP | OCR text (`/analyze`); semantic description (`/describe`, `full` only) | OpenAI-compatible vision LLM; runs as image-analyzer service; handles Images category |
 | **BAAI/bge-m3** | Text embedding generation | Text chunks | 1024-dimensional vectors | Remote `POST /v1/embeddings` backend (`EMBEDDINGS_BASE_URL`); air-gapped compatible |
 | **GLiNER** | Named entity recognition | Text | Entity spans with labels and confidence | NER model; runs in entities-worker; air-gapped compatible; offline-critical |
@@ -896,14 +948,30 @@ Output: {"language": "es", "probability": 0.99}
 
 Transcription (`POST /transcribe`, same contract in both services):
 ```
-Input:  Audio file (MP3, WAV, etc.), optional language
+Input:  Audio file (MP3, WAV, etc.), optional language, optional word_timestamps (default false)
 Output: {
   "text": "Transcribed text",
   "language": "en",
-  "duration_seconds": 142.5,
-  "segments": [{"start": 0.0, "end": 4.6, "text": "..."}]
+  "duration": 142.5,
+  "model": "faster-whisper-large-v3-turbo",
+  "segments": [{"start": 0.0, "end": 4.6, "text": "...",
+                "words": [{"start": 0.0, "end": 0.4, "text": " Hello"}]}]
 }
 ```
+`words` is only returned with `word_timestamps=true`.
+
+**2b. Nemotron and pyannote (Speaker Diarization)**
+
+Diarization (`POST /diarize`, same contract in both services):
+```
+Input:  Audio file; pyannote also accepts num_speakers (>= 1, found on its own when not given)
+Output: {
+  "duration": 142.5,
+  "model": "nemotron-3-diarization",
+  "turns": [{"start": 0.5, "end": 4.6, "speaker": "int1"}, {"start": 4.2, "end": 9.1, "speaker": "int2"}]
+}
+```
+Turns are sorted by start and labelled `int1`, `int2`… in order of first appearance; they overlap when people talk at once.
 
 **3. image-analyzer (Image Text Extraction)**
 ```
@@ -1099,6 +1167,7 @@ When a `webhook_secret` is configured, the request includes
 | **400** | `invalid_filename` | Rejected filename | Path traversal or empty name |
 | **400** | `invalid_profile` | `profile` is neither `rag` nor `full` | `"profile": "fast"` |
 | **400** | `invalid_language` | `language` is not a language code supported by faster-whisper | `language=spanish` |
+| **400** | `invalid_num_speakers` | `num_speakers` is not a whole number ≥ 1, or comes without `diarize=true` | `num_speakers=0` |
 | **400** | `invalid_job_id` | Job ID does not match the expected format | `GET /v1/documents/abc` |
 | **409** | `job_in_progress` | Cannot delete a job that is still running | `DELETE` on a `processing` job |
 | **409** | `job_not_cancellable` | Cancelling a job that already reached a terminal state | `POST …/cancel` on a `completed` job |
@@ -1786,6 +1855,14 @@ func decompressEmbeddings(encoded string) ([]float32, error) {
 ---
 
 ## Changelog
+
+### 2026-12 — Speaker diarization
+
+- `diarize` is implemented on CPU and GPU: Nemotron 3 Diarization, or pyannote community-1
+  with `num_speakers` above 8. New `num_speakers` upload field and `invalid_num_speakers` error.
+- `metadata_audio` gains `asr_model`, `diarization_model` and `speakers`; `audio_segments` gain
+  `start_offset`, `end_offset` and `speaker`; audio chunks gain `start`, `end` and `speakers`.
+- `/transcribe` accepts `word_timestamps` and returns `model`; new `/diarize` contract (§2b).
 
 ### 2026-12 — Audio language
 

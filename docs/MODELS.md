@@ -21,6 +21,8 @@ catálogo de modelos **de fichero local**:
 | `gliner` | pesos `urchade/gliner_small-v2.1` (~583MB) | `models/gliner-small-v2.1/` plano (assets vendidos en `deploy/models-assets/` + pesos) y `models/deberta-v3-small/` |
 | `whisper` | `dropbox-dash/faster-whisper-large-v3-turbo` (~1.6GB) | `models/whisper/models--dropbox-dash--...` con shards CAS resueltos |
 | `qwen-asr` | `Qwen/Qwen3-ASR-1.7B` (~4.7GB) + `Qwen/Qwen3-ForcedAligner-0.6B` (~1.8GB), revisión fijada | `models/qwen3-asr-1.7b/` y `models/qwen3-forcedaligner-0.6b/` planos (sin caché HF) |
+| `nemotron` | `nvidia/Nemotron-3-Diarization` (~400MB, solo los pesos de Transformers), revisión fijada | `models/nemotron-3-diarization/` plano (sin caché HF) |
+| `pyannote` | `pyannote/speaker-diarization-community-1` (~33MB), revisión fijada; acceso restringido: exige `HF_TOKEN` | `models/pyannote-community-1/` plano (sin caché HF) |
 | `docling` | artefactos de la imagen docling-serve (~900MB) | `models/docling/` |
 
 **Excluidos del catálogo** — los modelos que se resuelven por endpoint
@@ -53,6 +55,8 @@ de despliegue, `make models-sync` copia ese árbol al volumen Docker `models-dat
 | entities-worker | `HF_HOME` / `GLINER_MODEL_PATH` | `huggingface_cache/`, `gliner-small-v2.1/` |
 | whisper | `MODEL_PATH` | `whisper/` |
 | qwen-asr (GPU) | `ASR_MODEL_PATH` / `ALIGNER_MODEL_PATH` | `qwen3-asr-1.7b/`, `qwen3-forcedaligner-0.6b/` |
+| nemotron | `MODEL_PATH` | `nemotron-3-diarization/` |
+| pyannote | `MODEL_PATH` | `pyannote-community-1/` |
 | docling (CPU) | `DOCLING_SERVE_ARTIFACTS_PATH` | `docling/` |
 | vllm-minicpm (GPU) | path del comando `vllm serve` | `minicpm-v-4.5/` |
 
@@ -70,6 +74,8 @@ modelos obsoletos, recrear el volumen: `docker volume rm docker_models-data`
 | 3 | NER backbone | `entities-worker` (GLiNER) | `microsoft/deberta-v3-small` | Hugging Face `microsoft/deberta-v3-small` | `models/huggingface_cache/hub/models--microsoft--deberta-v3-small/snapshots/<rev>/` | `/models` (`GLINER_BACKBONE_PATH=/models/...`) | Sí | opcional |
 | 4 | ASR | `whisper` (`deploy/docker/whisper`) | `large-v3-turbo` | Hugging Face `dropbox-dash/faster-whisper-large-v3-turbo` | `models/whisper/models--dropbox-dash--faster-whisper-large-v3-turbo/snapshots/<rev>/` | `/models/whisper` (`MODEL_PATH=/models/whisper`, `MODEL_SIZE=$WHISPER_MODEL`) | solo si audio | opcional (overlay GPU: `DEVICE=cuda`, `COMPUTE_TYPE=int8`) |
 | 4b | ASR chino | `qwen-asr` (`deploy/docker/qwen-asr`) | `Qwen3-ASR-1.7B` + `Qwen3-ForcedAligner-0.6B` | Hugging Face `Qwen/Qwen3-ASR-1.7B@7278e1e`, `Qwen/Qwen3-ForcedAligner-0.6B@c7cbfc2` | `models/qwen3-asr-1.7b/`, `models/qwen3-forcedaligner-0.6b/` | `/models/qwen3-asr-1.7b`, `/models/qwen3-forcedaligner-0.6b` (`ASR_MODEL_PATH`, `ALIGNER_MODEL_PATH`) | solo si audio en chino | obligatoria (solo overlay GPU) |
+| 4c | Diarización | `nemotron` (`deploy/docker/nemotron`) | `Nemotron-3-Diarization` | Hugging Face `nvidia/Nemotron-3-Diarization@52a4326` | `models/nemotron-3-diarization/` | `/models/nemotron-3-diarization` (`MODEL_PATH`) | solo si audio con `diarize=true` | opcional (overlay GPU: `DEVICE=cuda`) |
+| 4d | Diarización, más de 8 hablantes | `pyannote` (`deploy/docker/pyannote`) | `speaker-diarization-community-1` | Hugging Face `pyannote/speaker-diarization-community-1@3533c8c` (acceso restringido) | `models/pyannote-community-1/` | `/models/pyannote-community-1` (`MODEL_PATH`) | solo si `num_speakers` > 8 | opcional (overlay GPU: `DEVICE=cuda`) |
 | 5 | PDF extraction | `docling-serve` | Docling artifacts (layout, table, OCR) | Docling `docling-tools models download` | `models/docling/` (volúmenes por artefacto) | `models-data:/models` (`DOCLING_SERVE_ARTIFACTS_PATH=/models/docling`) | si PDF | ver GPU |
 | 5b | Docling image | `docling` (Docker) | `quay.io/docling-project/docling-serve:cu128-0.12.0` | quay.io | `dist/images/docling-serve-cu128-0.12.0.tar.gz` | — | si PDF + GPU | CUDA 12.8 |
 | 5c | Docling image (CPU) | `docling` (Docker) | `quay.io/docling-project/docling-serve:latest` | quay.io | `dist/images/docling-serve-latest.tar.gz` + `models/docling/` mount | `models-data:/models:ro` (`DOCLING_SERVE_ARTIFACTS_PATH=/models/docling`) | si PDF + CPU | — |
@@ -89,6 +95,13 @@ Notas:
   `QWEN_URLS` al audio-worker; sin ese overlay, el chino lo transcribe whisper.
   Los dos repos se descargan con revisión fijada directamente a `models/<dir>/`,
   sin caché HF (una sola copia en staging y en el volumen).
+- (4c)(4d) Diarización con `diarize=true`: Nemotron por defecto (hasta 8
+  hablantes) y pyannote con `num_speakers` > 8. Están en el compose base (CPU)
+  y el overlay GPU los pasa a CUDA. Sin `NEMOTRON_URLS` o `PYANNOTE_URLS` en el
+  audio-worker, los trabajos que los necesitan fallan. pyannote tiene
+  acceso restringido en Hugging Face: acepta sus condiciones con una cuenta y
+  descarga con `HF_TOKEN=<token de lectura> MODELS=pyannote make setup-models`.
+  Sin token, el descargador falla antes de bajar nada (también con `MODELS=all`).
 - (5) Dual Docling: **CPU** → artifacts externos
   `models/docling/` montados (`HF_HUB_OFFLINE=1`); **GPU** → imagen CUDA
   `cu128-0.12.0` self-contained (no requiere `models/docling/`). No documentar
@@ -147,6 +160,31 @@ Notas:
 - Descarga: catálogo `qwen-asr` del `make setup-models` (arrastra el alineador).
 - Validación: `curl -f http://localhost:8080/health` dentro de la red `backend`; un audio en chino debe registrar `Transcribing … in zh with qwen` en el audio-worker.
 
+### 4c. nvidia/Nemotron-3-Diarization
+
+- Fuente: `https://huggingface.co/nvidia/Nemotron-3-Diarization` (revisión `52a4326`; licencia OpenMDW-1.1).
+- Archivos: `config.json`, `model.safetensors`, `processor_config.json` (el repo trae además un `.nemo` y un `.gguf` que no se bajan).
+- Ruta host: `models/nemotron-3-diarization/` (snapshot plano).
+- Montaje `deploy/docker/docker-compose.yml:nemotron`: `models-data:/models:ro` con `MODEL_PATH=/models/nemotron-3-diarization`.
+- Imagen: CPU por defecto; el overlay GPU la construye con `CUDA=true` (torch cu128). Las dos variantes comparten etiqueta: al cambiar, reconstruye `nemotron`.
+- Env del servicio: `DEVICE=cpu` (`cuda` en el overlay GPU), `DTYPE=float32`, `THRESHOLD=0.5`. Env del audio-worker: `NEMOTRON_URLS`, `NEMOTRON_TIMEOUT`, `NEMOTRON_MAX_RETRIES`.
+- Límite: hasta 8 hablantes; por encima, el audio-worker usa pyannote (con `num_speakers`).
+- Endpoints: `POST /diarize`, `GET /health`.
+- Descarga: catálogo `nemotron` del `make setup-models`.
+- Validación: `curl -f http://localhost:8080/health` dentro de la red `backend`; un audio con `diarize=true` debe registrar `Diarizing … with nemotron` en el audio-worker.
+
+### 4d. pyannote/speaker-diarization-community-1
+
+- Fuente: `https://huggingface.co/pyannote/speaker-diarization-community-1` (revisión `3533c8c`; licencia CC-BY-4.0; acceso restringido: hay que aceptar sus condiciones con una cuenta de Hugging Face).
+- Archivos: `config.yaml`, `segmentation/pytorch_model.bin`, `embedding/pytorch_model.bin`, `plda/plda.npz`, `plda/xvec_transform.npz`.
+- Ruta host: `models/pyannote-community-1/` (snapshot plano).
+- Montaje `deploy/docker/docker-compose.yml:pyannote`: `models-data:/models:ro` con `MODEL_PATH=/models/pyannote-community-1`.
+- Imagen: CPU por defecto; el overlay GPU la construye con `CUDA=true` (torch y torchaudio cu128). Al cambiar, reconstruye `pyannote`.
+- Env del servicio: `DEVICE=cpu` (`cuda` en el overlay GPU) (`PYANNOTE_METRICS_ENABLED=0` en la imagen: sin telemetría). Env del audio-worker: `PYANNOTE_URLS`, `PYANNOTE_TIMEOUT`, `PYANNOTE_MAX_RETRIES`.
+- Endpoints: `POST /diarize` (con `num_speakers` opcional), `GET /health`.
+- Descarga: catálogo `pyannote` del `make setup-models`, con `HF_TOKEN` en el entorno (el contenedor de descarga lo recibe con `-e HF_TOKEN`, sin el valor en la línea de órdenes).
+- Validación: `curl -f http://localhost:8080/health` dentro de la red `backend`; un audio con `diarize=true` y `num_speakers=9` o más debe registrar `Diarizing … with pyannote`.
+
 ### 5. Docling artifacts + imágenes
 
 - Fuente: Docling official `docling-tools models download` o imagen CUDA bundled.
@@ -187,7 +225,7 @@ Notas:
 ```bash
 # 0. Requisitos host: Docker, bash, curl, python3, espacio (~12GB esenciales)
 make setup-models
-# → deploy/docker/download_models.py (catálogo elegible: gliner, whisper, qwen-asr, docling)
+# → deploy/docker/download_models.py (catálogo elegible: gliner, whisper, qwen-asr, nemotron, pyannote, docling)
 #   descargas HF en contenedor python:3.10-slim (host no necesita pip)
 #   gliner arma dirs planos con assets vendidos; whisper seed con shards CAS
 #   Manifiesto: models/MANIFEST.txt (ruta relativa + sha256)

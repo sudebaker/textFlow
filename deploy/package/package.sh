@@ -36,7 +36,7 @@ INSTALL_SRC="deploy/package/install.sh"
 # Project name = "docker" (compose files live in deploy/docker/)
 BUILT_IMAGES=()
 
-# External / pulled images — derived from $COMPOSE_BASE when possible; kept here
+# External / pulled images — derived from $COMPOSE_BASE + $COMPOSE_GPU when possible; kept here
 # as fallback so `make package` never silently bundles a wrong tag. The preflight
 # step "Derive EXTERNAL_IMAGES from compose" (below) overwrites this list when
 # jq + compose are available. Never edit just this list without checking
@@ -104,18 +104,18 @@ fi
 # ---------------------------------------------------------------------------
 # Derive BUILT_IMAGES from compose
 # ---------------------------------------------------------------------------
-log "Deriving built images from $COMPOSE_BASE ..."
+log "Deriving built images from $COMPOSE_BASE + $COMPOSE_GPU ..."
 # MODELS_PATH=/tmp: dummy value to satisfy the :? required-variable guard in
 # docker-compose.yml during config parsing. We only need the service structure
 # (which services have build: keys), not the actual bind-mount paths.
-_compose_json=$(MODELS_PATH=/tmp docker compose -f "$COMPOSE_BASE" config --format json) \
-  || die "docker compose config failed — check $COMPOSE_BASE and ensure Docker daemon is running"
+_compose_json=$(MODELS_PATH=/tmp docker compose -f "$COMPOSE_BASE" -f "$COMPOSE_GPU" config --format json) \
+  || die "docker compose config failed — check $COMPOSE_BASE, $COMPOSE_GPU and ensure Docker daemon is running"
 mapfile -t BUILT_IMAGES < <(
   jq -r '.services | to_entries[]
          | select(.value.build != null)
          | "docker-\(.key):latest"' <<< "$_compose_json"
 )
-[[ ${#BUILT_IMAGES[@]} -gt 0 ]] || die "No buildable services found in $COMPOSE_BASE — check compose file"
+[[ ${#BUILT_IMAGES[@]} -gt 0 ]] || die "No buildable services found in $COMPOSE_BASE + $COMPOSE_GPU — check compose files"
 log "  Found ${#BUILT_IMAGES[@]} built image(s): ${BUILT_IMAGES[*]}"
 
 # Derive EXTERNAL_IMAGES from compose `image:` entries that are NOT built

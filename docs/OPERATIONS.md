@@ -38,6 +38,23 @@ manda el chino a `qwen-asr` si está desplegado. Al actualizar:
    `qwen-asr`. CPU y GPU comparten la etiqueta de `whisper`: reconstruye al cambiar.
 4. Para seguir con large-v2 (staging anterior), `WHISPER_MODEL=large-v2`.
 
+### Audio: diarización
+
+Con `diarize=true`, el audio-worker diariza con `nemotron` o, con `num_speakers` > 8,
+con `pyannote` (en CPU, o en GPU con `docker-compose.gpu.yml`). Al actualizar:
+
+1. Modelos: `MODELS="nemotron" make setup-models`; para pyannote, acepta sus
+   condiciones en Hugging Face y `HF_TOKEN=<token de lectura> MODELS="pyannote" make setup-models`.
+   Después `make models-sync`.
+2. Despliega juntos `orchestrator`, `whisper`, `qwen-asr`, `audio-worker` y
+   `completion-worker`. Con imágenes anteriores de `whisper` o `qwen-asr` no hay
+   tiempos por palabra (los hablantes se reparten por segmento) ni `asr_model`;
+   con un `completion-worker` anterior se pierden los `audio_segments` (ahora van
+   al almacén de artefactos); con un `orchestrator` anterior se ignora
+   `num_speakers` y la descarga omite los campos nuevos.
+3. Los resultados guardados antes siguen sirviéndose: sin `asr_model`, offsets de
+   segmento ni `start`/`end` en los chunks.
+
 ### Rollback
 
 Cualquier `dist/` previo es self-contained (`images/*.tar.gz`, `models.tar.gz`, `config/`, `install.sh`, `MANIFEST.txt`). Reinstalar:

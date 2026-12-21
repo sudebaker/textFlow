@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Sequence, Tuple
 
 from pkg.audio_client.models import AudioSegment, TranscriptionResult
 
@@ -28,11 +28,21 @@ def _simple_chunk(text: str, max_chars: int) -> List[dict]:
     return chunks
 
 
-class SegmentChunker:
-    """Groups diarized segments by speaker turn into text chunks.
+def segment_offsets(segments: Sequence[AudioSegment]) -> List[Tuple[int, int]]:
+    """Character span of each segment in the transcript text, which joins the segment texts with spaces."""
+    spans = []
+    position = 0
+    for segment in segments:
+        spans.append((position, position + len(segment.text)))
+        position += len(segment.text) + 1
+    return spans
 
-    Output format matches chunk_text() in extraction-worker so downstream
-    workers receive identical chunk structures regardless of content type.
+
+class SegmentChunker:
+    """Groups consecutive transcript segments into text chunks.
+
+    Output format matches chunk_text() in extraction-worker, plus the times of each chunk and, with diarization,
+    its speakers, so downstream workers receive the same chunk structure regardless of content type.
     """
 
     def __init__(self, max_chars: int = 1500):
@@ -41,44 +51,33 @@ class SegmentChunker:
     def chunk(self, result: TranscriptionResult) -> List[dict]:
         if not result.segments:
             return _simple_chunk(result.text, self.max_chars)
-        return self._chunk_by_speaker(result.segments)
+        return self._chunk_segments(result.segments)
 
-    def _chunk_by_speaker(self, segments: List[AudioSegment]) -> List[dict]:
-        """Merge consecutive same-speaker segments; split on max_chars.
+    def _chunk_segments(self, segments: List[AudioSegment]) -> List[dict]:
+        """Join consecutive segments while they fit in max_chars, whoever speaks; split a longer segment.
 
-        Offsets are character positions in the transcript text, which joins the segment texts with spaces.
+        Offsets are character positions in the transcript text, and start and end are the times of the first and
+        last segment. The speakers go in their own field, in order of appearance, never in the chunk text.
         """
-        chunks = []
-        chunk_num = 0
-        buffer_speaker: str | None = None
-        buffer_texts: List[str] = []
-        buffer_start = 0
-        position = 0
-
-        def _flush() -> None:
-            nonlocal chunk_num
-            if not buffer_texts:
-                return
-            combined = " ".join(buffer_texts)
-            prefix = f"[{buffer_speaker}]: " if buffer_speaker else ""
-            full_text = f"{prefix}{combined}"
-            for piece in _simple_chunk(full_text, self.max_chars):
-                piece["chunk_id"] = f"chunk_{chunk_num:03d}"
-                piece["start_offset"] += buffer_start
-                piece["end_offset"] += buffer_start
-                chunks.append(piece)
-                chunk_num += 1
-
-        for seg in segments:
-            joined_length = sum(len(t) + 1 for t in buffer_texts) + len(seg.text)
-            if seg.speaker != buffer_speaker or joined_length > self.max_chars:
-                _flush()
-                buffer_speaker = seg.speaker
-                buffer_texts = [seg.text]
-                buffer_start = position
+        spans = segment_offsets(segments)
+        groups: List[List[int]] = []
+        for i, (_, end) in enumerate(spans):
+            if groups and end - spans[groups[-1][0]][0] <= self.max_chars:
+                groups[-1].append(i)
             else:
-                buffer_texts.append(seg.text)
-            position += len(seg.text) + 1
+                groups.append([i])
 
-        _flush()
+        chunks: List[dict] = []
+        for group in groups:
+            offset = spans[group[0]][0]
+            speakers = list(dict.fromkeys(segments[i].speaker for i in group if segments[i].speaker))
+            for piece in _simple_chunk(" ".join(segments[i].text for i in group), self.max_chars):
+                piece["chunk_id"] = f"chunk_{len(chunks):03d}"
+                piece["start_offset"] += offset
+                piece["end_offset"] += offset
+                piece["start"] = segments[group[0]].start
+                piece["end"] = segments[group[-1]].end
+                if speakers:
+                    piece["speakers"] = speakers
+                chunks.append(piece)
         return chunks

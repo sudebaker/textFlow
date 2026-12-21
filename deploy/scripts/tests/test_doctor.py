@@ -127,3 +127,21 @@ def test_staging_finds_qwen_models(tmp_path):
     problems = check_staging(tmp_path)
     assert not any(p.startswith("qwen-asr:") for p in problems)
 
+
+
+def test_staging_warns_for_missing_diarization_models(tmp_path):
+    problems = check_staging(tmp_path)
+    for cid in ("nemotron", "pyannote"):
+        hit = [p for p in problems if p.startswith(f"{cid}:")]
+        assert hit and "(warn" in hit[0]
+
+
+def test_staging_finds_diarization_models(tmp_path):
+    for f in ("nemotron-3-diarization/model.safetensors",
+              "pyannote-community-1/config.yaml",
+              "pyannote-community-1/segmentation/pytorch_model.bin",
+              "pyannote-community-1/embedding/pytorch_model.bin"):
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("x")
+    problems = check_staging(tmp_path)
+    assert not any(p.startswith(("nemotron:", "pyannote:")) for p in problems)

@@ -683,7 +683,7 @@ class CompletionWorker(BasePubSubWorker):
             if isinstance(audio_metadata, dict):
                 results["metadata_audio"] = audio_metadata
 
-            audio_segments = _load_optional_json(audio_segments_raw)
+            audio_segments = _load_optional_json(resolve_text(STORE, audio_segments_raw))
             if isinstance(audio_segments, list):
                 results["audio_segments"] = audio_segments
 

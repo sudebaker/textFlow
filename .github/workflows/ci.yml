@@ -112,7 +112,7 @@ jobs:
 
     - name: Run Python tests
       run: |
-        for dir in cmd/*/tests pkg/*/tests deploy/docker/vision-ocr/tests deploy/docker/image-analyzer/tests deploy/docker/whisper/tests deploy/docker/qwen-asr/tests; do
+        for dir in cmd/*/tests pkg/*/tests deploy/docker/vision-ocr/tests deploy/docker/image-analyzer/tests deploy/docker/whisper/tests deploy/docker/qwen-asr/tests deploy/docker/nemotron/tests deploy/docker/pyannote/tests; do
           if [ -d "$dir" ]; then
             echo "Running tests in $dir"
             python -m pytest "$dir" -v --tb=short || exit 1

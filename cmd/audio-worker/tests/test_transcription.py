@@ -19,7 +19,9 @@ def test_requested_language_skips_detection():
     TranscriptionFlow(whisper=whisper).transcribe(b"audio", "a.wav", language="ru")
 
     whisper.detect_language.assert_not_called()
-    whisper.transcribe.assert_called_once_with(audio_bytes=b"audio", filename="a.wav", language="ru")
+    whisper.transcribe.assert_called_once_with(
+        audio_bytes=b"audio", filename="a.wav", language="ru", word_timestamps=False
+    )
 
 
 def test_detected_language_is_passed_to_the_engine():
@@ -29,7 +31,9 @@ def test_detected_language_is_passed_to_the_engine():
     result = TranscriptionFlow(whisper=whisper).transcribe(b"audio", "a.wav")
 
     whisper.detect_language.assert_called_once_with(b"audio", "a.wav")
-    whisper.transcribe.assert_called_once_with(audio_bytes=b"audio", filename="a.wav", language="zh")
+    whisper.transcribe.assert_called_once_with(
+        audio_bytes=b"audio", filename="a.wav", language="zh", word_timestamps=False
+    )
     assert result.text == "hola"
 
 
@@ -40,7 +44,9 @@ def test_chinese_goes_to_qwen_when_deployed():
 
     flow.transcribe(b"audio", "a.wav")
 
-    qwen.transcribe.assert_called_once_with(audio_bytes=b"audio", filename="a.wav", language="yue")
+    qwen.transcribe.assert_called_once_with(
+        audio_bytes=b"audio", filename="a.wav", language="yue", word_timestamps=False
+    )
     whisper.transcribe.assert_not_called()
     assert {language: flow.engine_for(language) for language in ("zh", "yue", "es", "ru")} == {
         "zh": "qwen",
@@ -56,4 +62,17 @@ def test_chinese_goes_to_whisper_without_qwen():
 
     TranscriptionFlow(whisper=whisper).transcribe(b"audio", "a.wav")
 
-    whisper.transcribe.assert_called_once_with(audio_bytes=b"audio", filename="a.wav", language="zh")
+    whisper.transcribe.assert_called_once_with(
+        audio_bytes=b"audio", filename="a.wav", language="zh", word_timestamps=False
+    )
+
+
+def test_word_timestamps_are_passed_to_the_engine():
+    """Test the request for word times reaches the engine that transcribes."""
+    whisper = _whisper()
+
+    TranscriptionFlow(whisper=whisper).transcribe(b"audio", "a.wav", language="es", word_timestamps=True)
+
+    whisper.transcribe.assert_called_once_with(
+        audio_bytes=b"audio", filename="a.wav", language="es", word_timestamps=True
+    )

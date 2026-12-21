@@ -63,7 +63,7 @@ Ver `docs/OPERATIONS.md` §Vision OCR para activación y calibración.
 | Stage | Queue | Worker | Notes |
 |-------|-------|--------|-------|
 | extraction | extract_text | extraction-worker (async, PREFETCH=EXTRACTION_CONCURRENCY, Docling polling) | routing via `queues_for`, cancellation checks before metadata/publish |
-| audio | audio | audio-worker (whisper `/detect-language` + `/transcribe`; `qwen-asr` for `zh`/`yue` with GPU) | VAD, not yet diarized |
+| audio | audio | audio-worker (whisper `/detect-language` + `/transcribe`; `qwen-asr` for `zh`/`yue` with GPU; `nemotron`/`pyannote` `/diarize` with `diarize=true`) | VAD; segments and chunks carry speakers when diarized |
 | image | image | image-worker (image-analyzer `POST /analyze` OCR + `POST /describe` for `full`, resize + cache) | backends `OCR_*`/`IMAGE_*` |
 | embeddings | embeddings | embeddings-worker | remote `/v1/embeddings` (`EMBEDDINGS_*`), noeviction FS ref |
 | entities | entities | entities-worker | GLiNER offline, regex parallel (I/O thread) fan-out to inferences |

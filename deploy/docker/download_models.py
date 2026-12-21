@@ -49,6 +49,9 @@ CATALOG = {
     "whisper": f"Audio faster-whisper-large-v3-turbo — {WHISPER_REPO} (~1.6GB)",
     "qwen-asr": "Audio en chino con GPU — Qwen/Qwen3-ASR-1.7B (~4.7GB) y su alineador "
     "Qwen/Qwen3-ForcedAligner-0.6B (~1.8GB)",
+    "nemotron": "Diarización — nvidia/Nemotron-3-Diarization (~400MB)",
+    "pyannote": "Diarización de más de 8 hablantes — pyannote/speaker-diarization-community-1 "
+    "(~33MB; acceso restringido: exige HF_TOKEN)",
     "docling": "Artefactos del docling-serve ~900MB (vía docker desde imagen)",
 }
 
@@ -68,8 +71,9 @@ MODEL_DEPENDENCIES = {
 }
 
 # trabajos HF ejecutados dentro del contenedor (deben declarar su repo HF).
-# Opcionales: revision (commit fijado) y local_dir (descarga directa a
-# models/<local_dir>/, sin caché ni ensamblado: una sola copia en staging)
+# Opcionales: revision (commit fijado), local_dir (descarga directa a
+# models/<local_dir>/, sin caché ni ensamblado: una sola copia en staging),
+# only_required (solo los ficheros de required) y gated (exige HF_TOKEN)
 HF_JOBS = {
     "gliner_deberta_tokenizer": {
         "repo": "microsoft/deberta-v3-small",
@@ -114,6 +118,27 @@ HF_JOBS = {
             "tokenizer_config.json",
             "vocab.json",
         ],
+    },
+    "nemotron": {
+        "repo": "nvidia/Nemotron-3-Diarization",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "local_dir": "nemotron-3-diarization",
+        "required": ["config.json", "model.safetensors", "processor_config.json"],
+        "only_required": True,
+    },
+    "pyannote": {
+        "repo": "pyannote/speaker-diarization-community-1",
+        "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+        "local_dir": "pyannote-community-1",
+        "required": [
+            "config.yaml",
+            "segmentation/pytorch_model.bin",
+            "embedding/pytorch_model.bin",
+            "plda/plda.npz",
+            "plda/xvec_transform.npz",
+        ],
+        "only_required": True,
+        "gated": True,
     },
 }
 
@@ -185,11 +210,18 @@ def interactive_selection() -> list[str]:
 
 
 def hf_download(
-    job: str, repo: str, required: list[str], revision: str | None = None, local_dir: str | None = None
+    job: str,
+    repo: str,
+    required: list[str],
+    revision: str | None = None,
+    local_dir: str | None = None,
+    only_required: bool = False,
+    gated: bool = False,
 ) -> bool:
     """Descarga idempotente de un repo HF; integridad vs su set mínimo.
 
     Con local_dir descarga directa a models/<local_dir>/ (sin caché HF ni copia posterior).
+    Con only_required baja solo los ficheros de required. Un repo gated exige HF_TOKEN.
     """
     from huggingface_hub import snapshot_download
 
@@ -210,6 +242,15 @@ def hf_download(
                     print(f"✓ {repo}: snapshot completo ya en staging ({snap.name})")
                     return True
         destination = {"cache_dir": HF_CACHE_DIR / "hub"}
+
+    if gated and not os.environ.get("HF_TOKEN"):
+        print(
+            f"✗ {repo}: acceso restringido. Acepta sus condiciones en https://huggingface.co/{repo} "
+            "y repite con HF_TOKEN=<token de lectura> en el entorno"
+        )
+        return False
+    if only_required:
+        destination["allow_patterns"] = required
 
     try:
         snap = Path(snapshot_download(repo, revision=revision, **destination))
@@ -253,6 +294,7 @@ def dispatch_hf_in_container(jobs: list[str]) -> bool:
         # snapshot_download escribe models--* directamente en cache_dir
         "-e", "HF_HOME=/models-staging/huggingface_cache",
         "-e", "MODELS_STAGING_DIR=/models-staging",
+        "-e", "HF_TOKEN",
         DOWNLOAD_IMAGE,
         "sh", "-c",
         f"pip install --user --quiet --no-cache-dir {HF_HUB_PIN} && "

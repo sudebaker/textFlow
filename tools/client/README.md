@@ -41,6 +41,9 @@ go build -o client .
 | `-p, --profile <rag\|full>` | Perfil de procesamiento (default: `full`); `rag` omite entities/metadata |
 | `-f, --inferences` | Habilitar generación de inferencias (requiere vLLM) |
 | `--inference-embeddings` | Generar embeddings vectoriales para inferencias (requiere `-f`) |
+| `--language <código>` | Idioma de un audio (`es`, `ru`, `zh`…); sin él, se detecta |
+| `--diarize` | Diarización de un audio: segmentos y chunks con sus hablantes |
+| `--num-speakers <n>` | Número de hablantes de un audio (requiere `--diarize`); con más de 8 se usa pyannote |
 | `-w, --webhook <url>` | URL de webhook para notificación de completado |
 | `--webhook-secret <secret>` | Secreto para firma de verificación del webhook |
 | `--sse` | Usar streaming SSE en lugar de polling |

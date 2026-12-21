@@ -33,6 +33,7 @@ _SCANNABLE_KEY_PATTERNS = [
     "orchestrator:job:*:embeddings",
     "orchestrator:job:*:inference_embeddings",
     "orchestrator:job:*:results",
+    "orchestrator:job:*:audio_segments",
 ]
 
 # How old an orphan must be before deletion (prevents race with newly-written job)

@@ -21,6 +21,7 @@ DEVICE = os.getenv("DEVICE", "cuda")
 DTYPE = os.getenv("DTYPE", "bfloat16")
 ASR_MODEL_PATH = os.getenv("ASR_MODEL_PATH", "/models/qwen3-asr-1.7b")
 ALIGNER_MODEL_PATH = os.getenv("ALIGNER_MODEL_PATH", "/models/qwen3-forcedaligner-0.6b")
+ASR_MODEL_NAME = os.path.basename(ASR_MODEL_PATH.rstrip("/"))
 CHUNK_SECONDS = float(os.getenv("CHUNK_SECONDS", "30"))
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "8"))
 MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "2048"))
@@ -98,10 +99,11 @@ def health():
     return HealthResponse(status="healthy", device=DEVICE, model=ASR_MODEL_PATH, ready=_model is not None)
 
 
-@app.post("/transcribe", response_model=TranscribeResponse)
+@app.post("/transcribe", response_model=TranscribeResponse, response_model_exclude_none=True)
 def transcribe(
     audio: UploadFile = File(..., description="Audio file"),
     language: str = Form(None, description="Language code (optional)"),
+    word_timestamps: bool = Form(False, description="Return the words of each segment with their times"),
 ):
     if language and language not in LANGUAGES:
         raise HTTPException(status_code=400, detail=f"Unsupported language: {language}")
@@ -120,10 +122,11 @@ def transcribe(
             )[0]
 
         items = result.time_stamps.items if result.time_stamps is not None else []
-        segments = split_sentences(attach_text(result.text, items))
+        segments = split_sentences(attach_text(result.text, items), with_words=word_timestamps)
         return TranscribeResponse(
             language=language or LANGUAGE_CODES.get(result.language.split(",")[0], "unknown"),
             duration=len(samples) / SAMPLE_RATE,
+            model=ASR_MODEL_NAME,
             segments=segments,
             text=" ".join(segment.text for segment in segments),
         )

@@ -138,7 +138,7 @@ pkg/              # shared: logging/, metrics/, events_python.py, worker_common/
 | entities-worker | Python | - | GLiNER ⚠️ offline |
 | extraction-worker | Python | - | Docling (extracción de documentos) |
 
-**Redis keys:** control/raw: `orchestrator:job:{id}:{status|steps|features|error|entities|metadata|entities_raw}` + refs `sha256:<hex>` para `:text|:chunks|:embeddings|:inference_embeddings` (blobs en FS artifact store); resultados en `results-data/{jobID}.json`.
+**Redis keys:** control/raw: `orchestrator:job:{id}:{status|steps|features|error|entities|metadata|entities_raw}` + refs `sha256:<hex>` para `:text|:chunks|:embeddings|:inference_embeddings|:audio_segments` (blobs en FS artifact store); resultados en `results-data/{jobID}.json`.
 
 ### DAG del pipeline (IMPORTANTE)
 
@@ -190,7 +190,7 @@ Degrade silencioso: si el servicio regex falla, se retorna solo GLiNER. Control:
 Blobs grandes salen de Redis (`maxmemory 1gb + noeviction`) hacia FS local con
 hash sharding en `pkg/worker_common/artifact_store.py` (`FSStore`, path
 `data/{ab}/{cd}/{sha256}.bin`, 65k buckets, escritura atómica). Keys migradas:
-`:text`, `:chunks`, `:embeddings`, `:inference_embeddings`, `:results`. En Redis
+`:text`, `:chunks`, `:embeddings`, `:inference_embeddings`, `:audio_segments`, `:results`. En Redis
 quedan solo refs `sha256:<hex>` + control/locks + `:micro_inferences_raw`.
 Compat: un valor que NO empieza con `sha256:` se interpreta como payload legacy
 (raw) — lectores usan `resolve()`/`resolve_text()`. Sin TTL en FS: limpieza vía GC
@@ -252,10 +252,13 @@ models-sync → build → up → doctor → smoke.
 - `models-data:/models:ro` → `entities-worker` (`HF_HOME=/models/huggingface_cache`,
   GLiNER + DeBERTa), `whisper` (`MODEL_PATH=/models/whisper`), `docling`
   (`DOCLING_SERVE_ARTIFACTS_PATH=/models/docling`), y en el GPU overlay
-  `qwen-asr` (`ASR_MODEL_PATH`, `ALIGNER_MODEL_PATH`) y `vllm-minicpm`.
+  `qwen-asr` (`ASR_MODEL_PATH`, `ALIGNER_MODEL_PATH`), `nemotron` y `pyannote`
+  (`MODEL_PATH`) y `vllm-minicpm`.
 - Layout dentro del volumen: `deberta-v3-small/`, `gliner-small-v2.1/`,
   `whisper/`, `docling/`, `huggingface_cache/`, y opcionales con GPU
-  `qwen3-asr-1.7b/`, `qwen3-forcedaligner-0.6b/` y `minicpm-v-4.5/`.
+  `qwen3-asr-1.7b/`, `qwen3-forcedaligner-0.6b/`, `nemotron-3-diarization/`,
+  `pyannote-community-1/` y `minicpm-v-4.5/`. pyannote tiene acceso restringido en
+  Hugging Face: se descarga con `HF_TOKEN` en el entorno.
 - Los workers que hablan con backends en el HOST (embeddings, completion,
   inference, image-analyzer) requieren la red `docker_default` + `extra_hosts:
   host.docker.internal:host-gateway` — `backend`/`datastore` son `internal: true`.
@@ -315,15 +318,19 @@ Routing por extensión en el orchestrator (`cmd/orchestrator/main.go`): `.mp3/.w
 
 | Worker | Servicio externo | Endpoint |
 |--------|------------------|----------|
-| `audio-worker` | `whisper` (deploy/docker/whisper) | `POST /detect-language` (multipart `audio`) + `POST /transcribe` (multipart `audio`+`language`) |
+| `audio-worker` | `whisper` (deploy/docker/whisper) | `POST /detect-language` (multipart `audio`) + `POST /transcribe` (multipart `audio`+`language`+`word_timestamps`) |
 | `audio-worker` | `qwen-asr` (deploy/docker/qwen-asr, solo GPU overlay) | `POST /transcribe` (mismo contrato que whisper) para `zh`/`yue` |
+| `audio-worker` | `nemotron` (deploy/docker/nemotron; CPU, o GPU con el overlay) | `POST /diarize` (multipart `audio`) con `diarize=true` |
+| `audio-worker` | `pyannote` (deploy/docker/pyannote; CPU, o GPU con el overlay) | `POST /diarize` (multipart `audio`+`num_speakers`) con `num_speakers` > 8 |
 | `image-worker` | `image-analyzer` (deploy/docker/image-analyzer) | `POST /analyze` (OCR) + `POST /describe` (`full` only) |
 
 **image-analyzer** (micro-servicio propio, `deploy/docker/image-analyzer/app/main.py`): FastAPI con dos capacidades separadas: `POST /analyze` (OCR del texto visible) y `POST /describe` (descripción semántica, solo para `profile=full`). Hace resize con Pillow (spec 5.1, `MAX_IMAGE_DIM`) y cachea por SHA256 en Redis (clave `image:{hash}` / `image:describe:{hash}`, TTL `CACHE_TTL_SECONDS`). Los backends LLM son **OpenAI-compatible** (`/v1/chat/completions`): `OCR_BASE_URL`/`OCR_MODEL` para OCR y `IMAGE_BASE_URL`/`IMAGE_MODEL` para descripción (si están vacíos, usa el backend OCR). Requiere la red `docker_default` para alcanzar `host.docker.internal` (las redes `internal: true` no tienen salida al host).
 
-**whisper** (deploy/docker/whisper/app/main.py): FastAPI + faster-whisper (large-v3-turbo), con `vad_filter=True` (spec 5.2, VAD integrado). Modelo montado desde el volumen `models-data` (`MODEL_PATH=/models/whisper`, estructura HF cache). **La diarización NO está implementada** — el campo `diarize` se acepta en la API pero no llega a whisper; es feature futura (ver `docs/API.md` §4b).
+**whisper** (deploy/docker/whisper/app/main.py): FastAPI + faster-whisper (large-v3-turbo), con `vad_filter=True` (spec 5.2, VAD integrado). Modelo montado desde el volumen `models-data` (`MODEL_PATH=/models/whisper`, estructura HF cache). Con `word_timestamps=true` devuelve las palabras de cada segmento con sus tiempos (las usa la diarización). Todos los servicios de audio devuelven `model` (de ahí salen `asr_model` y `diarization_model`).
 
-**Flujo de transcripción** (`cmd/audio-worker/transcription.py`): idioma de la petición (`language`) o detectado con `POST /detect-language`; `zh`/`yue` van a `qwen-asr` si existe `QWEN_URLS` (solo GPU overlay), el resto a whisper (ver `docs/API.md` §4c). `whisper` y `audio-worker` se despliegan juntos. Con `vllm-minicpm` al 85 % de la GPU, `qwen-asr` no cabe en una sola L40 (ver `docs/GPU.md`).
+**Flujo de transcripción** (`cmd/audio-worker/transcription.py`): idioma de la petición (`language`) o detectado con `POST /detect-language`; `zh`/`yue` van a `qwen-asr` si existe `QWEN_URLS` (solo GPU overlay), el resto a whisper (ver `docs/API.md` §4c). `whisper` y `audio-worker` se despliegan juntos. Con `vllm-minicpm` al 85 % de la GPU, los servicios de audio no caben en una sola L40 (ver `docs/GPU.md`).
+
+**Flujo de diarización** (`cmd/audio-worker/diarization.py` y `speakers.py`, ver `docs/API.md` §4b): solo con `diarize=true`. `nemotron` y `pyannote` están en el compose base (CPU, `DEVICE=cpu`); el overlay GPU los construye con `CUDA=true` (torch cu128 en vez de CPU) y fija `DEVICE=cuda`, como whisper. `DiarizationFlow.engine_for` elige Nemotron o, con `num_speakers` > 8, pyannote; si el que toca no está desplegado (`NEMOTRON_URLS`/`PYANNOTE_URLS`), el trabajo falla antes de transcribir. Transcripción (con palabras) y diarización van en paralelo y un fallo de cualquiera hace fallar el trabajo. `split_by_speaker` da cada palabra al turno que más la solapa (o al más cercano) y rehace los segmentos: corte donde cortó el motor, en cada cambio de hablante y en cada final de frase; hablantes `int1`, `int2`… por orden de aparición. El hablante va en un campo (`speaker` en `audio_segments`, `speakers` en los chunks), nunca en el texto: los chunks juntan segmentos de varios hablantes hasta `AUDIO_CHUNK_MAX_CHARS`. `metadata:audio` lleva `asr_model`, `has_diarization` y, con diarización, `diarization_model` y `speakers` (`id`, `speech_seconds`, `turns`). `audio_segments` (con `start_offset`/`end_offset` en `text`) va al almacén de artefactos.
 
 ### Regla `image_replaces_extraction` (completion-worker)
 

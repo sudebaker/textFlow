@@ -414,6 +414,35 @@ def test_audio_emits_metadata_and_segments():
     assert saved["audio_segments"] == segments
 
 
+def test_audio_segments_resolve_artifact_ref(monkeypatch, tmp_path):
+    """finalize_job() resolves a sha256 ref in :audio_segments via the artifact store."""
+    import completion_worker as cw
+
+    from pkg.worker_common.artifact_store import FSStore
+
+    store = FSStore(str(tmp_path))
+    segments = [{"start": 0.0, "end": 1.2, "start_offset": 0, "end_offset": 9, "speaker": "int1", "text": "Muy bien."}]
+    ref = store.put(json.dumps(segments).encode("utf-8"))
+    monkeypatch.setattr(cw, "STORE", store)
+
+    worker = _make_worker()
+    chunks = [{"chunk_id": "chunk_000", "text": "hello"}]
+
+    pipe = MagicMock()
+    pipe.execute.return_value = _make_redis_pipeline(chunks, [])
+    worker.redis_client.pipeline.return_value = pipe
+    worker.redis_raw.get.return_value = None
+    worker.redis_client.get.side_effect = _media_getter({"audio_segments": ref})
+
+    with patch.object(worker, "save_results_to_file") as mock_save, patch.object(worker, "send_webhook"), patch.object(
+        worker.event_bus, "publish_job_completed"
+    ):
+        worker.finalize_job("job_audio")
+        saved = mock_save.call_args[0][1]
+
+    assert saved["audio_segments"] == segments
+
+
 def test_document_has_no_media_fields():
     worker = _make_worker()
     chunks = [{"chunk_id": "chunk_000", "text": "hello"}]

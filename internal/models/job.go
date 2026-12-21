@@ -131,12 +131,17 @@ type JobResults struct {
 // entity references, and inferences. Chunks are created by the text extraction phase and serve
 // as units for embedding and entity recognition.
 // StartOffset and EndOffset refer to character positions in the original extracted text.
+// Audio chunks also carry Start and End, the times in seconds of their first and last
+// segment, and Speakers, in order of appearance, when the audio was diarized.
 type Chunk struct {
 	ChunkID     string          `json:"chunk_id"`
 	Text        string          `json:"text"`
 	StartOffset int             `json:"start_offset"`
 	EndOffset   int             `json:"end_offset"`
 	TokenCount  int             `json:"token_count,omitempty"`
+	Start       *float64        `json:"start,omitempty"`
+	End         *float64        `json:"end,omitempty"`
+	Speakers    []string        `json:"speakers,omitempty"`
 	Embeddings  []float32       `json:"embeddings,omitempty"`
 	EntityIDs   []string        `json:"entity_ids,omitempty"`
 	Inferences  []InferenceItem `json:"inferences,omitempty"`
@@ -181,6 +186,7 @@ type JobMessage struct {
 	ContentType     ContentType `json:"content_type,omitempty"`
 	Diarize         bool        `json:"diarize,omitempty"`
 	Language        string      `json:"language,omitempty"`
+	NumSpeakers     int         `json:"num_speakers,omitempty"`
 	Features        []string    `json:"features,omitempty"`
 	Profile         string      `json:"profile,omitempty"`
 	PipelineVersion string      `json:"pipeline_version,omitempty"`
@@ -202,19 +208,35 @@ const (
 )
 
 // AudioSegment represents a single timed segment with optional speaker label.
+// StartOffset and EndOffset are character positions in the transcript text;
+// results written before they existed have neither.
 type AudioSegment struct {
-	Start   float64 `json:"start"`
-	End     float64 `json:"end"`
-	Text    string  `json:"text"`
-	Speaker string  `json:"speaker,omitempty"`
+	Start       float64 `json:"start"`
+	End         float64 `json:"end"`
+	StartOffset *int    `json:"start_offset,omitempty"`
+	EndOffset   *int    `json:"end_offset,omitempty"`
+	Speaker     string  `json:"speaker,omitempty"`
+	Text        string  `json:"text"`
+}
+
+// SpeakerStats summarizes one speaker of a diarized audio: speech time and
+// number of turns, counted over the words assigned to that speaker.
+type SpeakerStats struct {
+	ID            string  `json:"id"`
+	SpeechSeconds float64 `json:"speech_seconds"`
+	Turns         int     `json:"turns"`
 }
 
 // AudioMetadata holds transcription-specific metadata stored in Redis.
+// DiarizationModel and Speakers are present only when the audio was diarized.
 type AudioMetadata struct {
-	Language        string  `json:"language,omitempty"`
-	DurationSeconds float64 `json:"duration_seconds,omitempty"`
-	HasDiarization  bool    `json:"has_diarization"`
-	SegmentCount    int     `json:"segment_count,omitempty"`
+	Language         string         `json:"language,omitempty"`
+	DurationSeconds  float64        `json:"duration_seconds,omitempty"`
+	SegmentCount     int            `json:"segment_count,omitempty"`
+	ASRModel         string         `json:"asr_model,omitempty"`
+	HasDiarization   bool           `json:"has_diarization"`
+	DiarizationModel string         `json:"diarization_model,omitempty"`
+	Speakers         []SpeakerStats `json:"speakers,omitempty"`
 }
 
 // ImageMetadata holds image analysis metadata stored in Redis.

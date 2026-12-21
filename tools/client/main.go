@@ -109,6 +109,9 @@ type Chunk struct {
 	StartOffset         int             `json:"start_offset"`
 	EndOffset           int             `json:"end_offset"`
 	TokenCount          int             `json:"token_count,omitempty"`
+	Start               *float64        `json:"start,omitempty"`
+	End                 *float64        `json:"end,omitempty"`
+	Speakers            []string        `json:"speakers,omitempty"`
 	Embeddings          []float32       `json:"embeddings,omitempty"`
 	EmbeddingCompressed string          `json:"embedding_compressed,omitempty"`
 	EntityIDs           []string        `json:"entity_ids,omitempty"`
@@ -222,6 +225,7 @@ func main() {
 		resumeJobID                string
 		diarizeEnabled             bool
 		language                   string
+		numSpeakers                string
 		profile                    string
 		profileSet                 bool
 	)
@@ -317,6 +321,14 @@ func main() {
 				os.Exit(1)
 			}
 			language = args[i+1]
+			i++
+		case "--num-speakers":
+			if i+1 >= len(args) {
+				fmt.Println("Error: --num-speakers requires a value (2, 3...)")
+				printUsage()
+				os.Exit(1)
+			}
+			numSpeakers = args[i+1]
 			i++
 		default:
 			fmt.Printf("Unknown argument: %s\n", args[i])
@@ -448,7 +460,7 @@ func main() {
 
 		fmt.Printf("\nResults saved to: %s\n", outputFile)
 	} else {
-		jobID, err := uploadDocument(ctx, apiURL, inputFile, inferencesEnabled, inferenceEmbeddingsEnabled, webhookURL, webhookSecret, diarizeEnabled, language, profile)
+		jobID, err := uploadDocument(ctx, apiURL, inputFile, inferencesEnabled, inferenceEmbeddingsEnabled, webhookURL, webhookSecret, diarizeEnabled, language, numSpeakers, profile)
 		if err != nil {
 			fmt.Printf("Error uploading document: %v\n", err)
 			os.Exit(1)
@@ -495,8 +507,9 @@ func printUsage() {
 	fmt.Println("  -w, --webhook <url>         Webhook URL for job completion notification")
 	fmt.Println("  --webhook-secret <secret>   Secret for webhook signature verification")
 	fmt.Println("  -p, --profile <rag|full>   Processing profile (default: full)")
-	fmt.Println("  --diarize                  Enable speaker diarization for audio files (Whisper)")
+	fmt.Println("  --diarize                  Enable speaker diarization for audio files")
 	fmt.Println("  --language <code>          Language of an audio file (es, ru, zh...); detected if omitted")
+	fmt.Println("  --num-speakers <n>         Number of speakers of an audio file (needs --diarize); found if omitted")
 	fmt.Println("  --sse                      Use SSE streaming instead of polling")
 	fmt.Println("  --timeout <duration>       Timeout for entire operation (default: 1h)")
 	fmt.Println("  -b, --batch [file]         Batch processing mode (reads JSON file with documents)")
@@ -521,6 +534,7 @@ func printUsage() {
 	fmt.Println("  client -i /path/to/audio.mp3 -o output.json")
 	fmt.Println("  client -i /path/to/audio.wav -o output.json --diarize")
 	fmt.Println("  client -i /path/to/audio.wav -o output.json --language ru")
+	fmt.Println("  client -i /path/to/audio.wav -o output.json --diarize --num-speakers 12")
 	fmt.Println("")
 	fmt.Println("Image Files (JPG, JPEG, PNG):")
 	fmt.Println("  client -i /path/to/image.jpg -o output.json")
@@ -534,7 +548,7 @@ func printUsage() {
 	fmt.Println("  client -b documents.json -o results.json -w https://myapp.com/webhook")
 }
 
-func uploadDocument(ctx context.Context, apiURL string, inputFile string, inferencesEnabled bool, inferenceEmbeddingsEnabled bool, webhookURL, webhookSecret string, diarizeEnabled bool, language string, profile string) (string, error) {
+func uploadDocument(ctx context.Context, apiURL string, inputFile string, inferencesEnabled bool, inferenceEmbeddingsEnabled bool, webhookURL, webhookSecret string, diarizeEnabled bool, language string, numSpeakers string, profile string) (string, error) {
 	if strings.HasPrefix(inputFile, "http://") || strings.HasPrefix(inputFile, "https://") {
 		ext := strings.ToLower(filepath.Ext(inputFile))
 		if audioExtensions[ext] || imageExtensions[ext] {
@@ -545,7 +559,7 @@ func uploadDocument(ctx context.Context, apiURL string, inputFile string, infere
 	if !strings.HasPrefix(inputFile, "http://") && !strings.HasPrefix(inputFile, "https://") {
 		ext := strings.ToLower(filepath.Ext(inputFile))
 		if audioExtensions[ext] || imageExtensions[ext] {
-			return uploadFileMultipart(ctx, apiURL, inputFile, ext, diarizeEnabled, language, webhookURL, inferencesEnabled, inferenceEmbeddingsEnabled, profile)
+			return uploadFileMultipart(ctx, apiURL, inputFile, ext, diarizeEnabled, language, numSpeakers, webhookURL, inferencesEnabled, inferenceEmbeddingsEnabled, profile)
 		}
 	}
 
@@ -695,7 +709,7 @@ func downloadAndEncode(ctx context.Context, fileURL string) (string, string, err
 	return encoded, filename, nil
 }
 
-func uploadFileMultipart(ctx context.Context, apiURL string, filePath string, ext string, diarizeEnabled bool, language string, webhookURL string, inferencesEnabled bool, inferenceEmbeddingsEnabled bool, profile string) (string, error) {
+func uploadFileMultipart(ctx context.Context, apiURL string, filePath string, ext string, diarizeEnabled bool, language string, numSpeakers string, webhookURL string, inferencesEnabled bool, inferenceEmbeddingsEnabled bool, profile string) (string, error) {
 	fmt.Printf("Uploading %s file via multipart: %s\n", strings.TrimPrefix(ext, "."), filePath)
 
 	body := &bytes.Buffer{}
@@ -729,6 +743,12 @@ func uploadFileMultipart(ctx context.Context, apiURL string, filePath string, ex
 	if audioExtensions[ext] && language != "" {
 		if err := writer.WriteField("language", language); err != nil {
 			return "", fmt.Errorf("failed to write language field: %w", err)
+		}
+	}
+
+	if audioExtensions[ext] && numSpeakers != "" {
+		if err := writer.WriteField("num_speakers", numSpeakers); err != nil {
+			return "", fmt.Errorf("failed to write num_speakers field: %w", err)
 		}
 	}
 
